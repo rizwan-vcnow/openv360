@@ -180,40 +180,149 @@ $scenarioResults.Add([pscustomobject]@{ scenario = "installed-agent-startup"; in
 Write-Host "PASS installed agent process startup (automatic=$autoStarted)"
 
 # Run the updater's Windows cmd command shape synchronously with the actual built
-# installer. cmd waits for NSIS to exit before executing rmdir.
+# installer. Capture shutdown wait, NSIS exit, cleanup, and launch separately.
 Get-Process -Name "openv360-agent" -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
+$updaterResult = [ordered]@{
+  scenario = "updater-install-and-temp-cleanup"
+  shutdownWaitExitCode = $null
+  installerExitCode = $null
+  executablePath = $null
+  commandExitCode = $null
+  cleanupResult = "not-run"
+  processStartCommandExitCode = $null
+  processStartResult = "not-run"
+  guardMarkerSuppression = "not-run"
+  harnessTempCleanupResult = "not-run"
+  processId = $null
+  processPath = $null
+  processCommandLine = $null
+  result = "failed"
+  error = $null
+}
+$scenarioResults.Add($updaterResult)
+$oldAgentStopped = $false
+for ($i = 0; $i -lt 30; $i++) {
+  if (-not (Get-Process -Name "openv360-agent" -ErrorAction SilentlyContinue)) { $oldAgentStopped = $true; break }
+  Start-Sleep -Seconds 1
+}
+if (-not $oldAgentStopped) {
+  $updaterResult.error = "existing agent process did not exit before updater test"
+  throw $updaterResult.error
+}
+$guardPath = Join-Path $env:RUNNER_TEMP "openv360-installer-test-valid\LocalAppData\openv360\openv360-guard.ps1"
+if (-not (Test-Path $guardPath)) { throw "installer validation did not generate the scheduled-task guard script: $guardPath" }
+$updateMarker = Join-Path $env:APPDATA "org.openv360.agent\update-in-progress"
+New-Item -ItemType Directory -Force (Split-Path $updateMarker) | Out-Null
+[IO.File]::WriteAllText($updateMarker, "validation update in progress")
+$guardLog = Join-Path $ResultsDirectory "updater-guard-probe.log"
+& $childHost -NoProfile -NonInteractive -ExecutionPolicy Bypass -File $guardPath *> $guardLog
+$guardExit = $LASTEXITCODE
+if ($guardExit -ne 0) { throw "scheduled-task guard probe exited with $guardExit" }
+if (Get-Process -Name "openv360-agent" -ErrorAction SilentlyContinue) {
+  throw "scheduled-task guard launched an agent while the update marker existed"
+}
+$scenarioResults.Add([pscustomobject]@{ scenario = "updater-guard-pauses-during-update"; exitCode = $guardExit; markerPath = $updateMarker; result = "passed" })
+$updaterResult.guardMarkerSuppression = "passed"
 $updateDirName = "openv360-update-$([guid]::NewGuid())"
 $updateDir = Join-Path $env:TEMP $updateDirName
 New-Item -ItemType Directory -Path $updateDir | Out-Null
 Copy-Item $builtInstallerPath (Join-Path $updateDir "openv360-setup.exe")
-$command = "timeout /t 5 >nul & `"$updateDirName\openv360-setup.exe`" /S & rmdir /s /q `"$updateDirName`""
+$lifecycleLogPath = Join-Path $env:TEMP "openv360-update.log"
+$cmdLogPath = Join-Path $ResultsDirectory "updater-command.log"
+Remove-Item $lifecycleLogPath -Force -ErrorAction SilentlyContinue
+$command = 'echo updater_started>"%TEMP%\openv360-update.log" & powershell.exe -NoProfile -NonInteractive -Command "$deadline = (Get-Date).AddSeconds(30); while ((Get-Process -Name ''openv360-agent'' -ErrorAction SilentlyContinue) -and (Get-Date) -lt $deadline) { Start-Sleep -Milliseconds 250 }; if (Get-Process -Name ''openv360-agent'' -ErrorAction SilentlyContinue) { exit 4 }" & set "SHUTDOWN_WAIT_EXIT=!ERRORLEVEL!" & echo shutdown_wait_exit=!SHUTDOWN_WAIT_EXIT!>>"%TEMP%\openv360-update.log" & if not "!SHUTDOWN_WAIT_EXIT!"=="0" (rmdir /s /q "__UPDATE_DIR__" & del /q "%APPDATA%\org.openv360.agent\update-in-progress" >nul 2>&1 & exit /b !SHUTDOWN_WAIT_EXIT!) & "__UPDATE_DIR__\openv360-setup.exe" /S & set "INSTALLER_EXIT=!ERRORLEVEL!" & echo installer_exit=!INSTALLER_EXIT!>>"%TEMP%\openv360-update.log" & echo executable="%LOCALAPPDATA%\openv360\openv360-agent.exe">>"%TEMP%\openv360-update.log" & rmdir /s /q "__UPDATE_DIR__" & if exist "__UPDATE_DIR__" (echo cleanup=failed>>"%TEMP%\openv360-update.log" & del /q "%APPDATA%\org.openv360.agent\update-in-progress" >nul 2>&1 & exit /b 2) & echo cleanup=passed>>"%TEMP%\openv360-update.log" & if not "!INSTALLER_EXIT!"=="0" (del /q "%APPDATA%\org.openv360.agent\update-in-progress" >nul 2>&1 & exit /b !INSTALLER_EXIT!) & if not exist "%LOCALAPPDATA%\openv360\openv360-agent.exe" (echo process_start=missing-executable>>"%TEMP%\openv360-update.log" & del /q "%APPDATA%\org.openv360.agent\update-in-progress" >nul 2>&1 & exit /b 3) & start "" "%LOCALAPPDATA%\openv360\openv360-agent.exe" --autostart --service & set "START_EXIT=!ERRORLEVEL!" & echo process_start_command_exit=!START_EXIT!>>"%TEMP%\openv360-update.log" & if not "!START_EXIT!"=="0" (echo process_start=failed>>"%TEMP%\openv360-update.log" & del /q "%APPDATA%\org.openv360.agent\update-in-progress" >nul 2>&1 & exit /b !START_EXIT!) & powershell.exe -NoProfile -NonInteractive -Command "$deadline = (Get-Date).AddSeconds(30); do { $p = Get-Process -Name ''openv360-agent'' -ErrorAction SilentlyContinue | Select-Object -First 1; if ($p) { break }; Start-Sleep -Milliseconds 250 } while ((Get-Date) -lt $deadline); if (-not $p) { exit 5 }; Add-Content -LiteralPath (Join-Path $env:TEMP ''openv360-update.log'') -Value (''process_start=passed pid='' + $p.Id + '' path='' + $p.Path)" & set "START_WAIT_EXIT=!ERRORLEVEL!" & if not "!START_WAIT_EXIT!"=="0" (echo process_start=failed>>"%TEMP%\openv360-update.log" & del /q "%APPDATA%\org.openv360.agent\update-in-progress" >nul 2>&1 & exit /b !START_WAIT_EXIT!) & del /q "%APPDATA%\org.openv360.agent\update-in-progress" >nul 2>&1 & if exist "%APPDATA%\org.openv360.agent\update-in-progress" (echo update_marker_cleanup=failed>>"%TEMP%\openv360-update.log" & exit /b 6) & echo update_marker_cleanup=passed>>"%TEMP%\openv360-update.log" & exit /b 0'.Replace("__UPDATE_DIR__", $updateDirName)
 Push-Location $env:TEMP
 try {
-  & $env:ComSpec /C $command
-  $updateExit = $LASTEXITCODE
+  & $env:ComSpec /V:ON /C $command *> $cmdLogPath
+  $updaterResult.commandExitCode = $LASTEXITCODE
 } finally {
   Pop-Location
 }
-if ($updateExit -ne 0) { throw "updater command returned $updateExit" }
-if (Test-Path $updateDir) { throw "updater temp directory remains after installer completion: $updateDirName" }
-if (-not (Test-Path $agentPath)) { throw "updater installer did not leave the agent installed" }
+if (Test-Path $lifecycleLogPath) {
+  Copy-Item -LiteralPath $lifecycleLogPath -Destination (Join-Path $ResultsDirectory "updater-lifecycle.log") -Force
+  $lifecycle = @(Get-Content -LiteralPath $lifecycleLogPath)
+  $record = $lifecycle | Where-Object { $_ -match '^shutdown_wait_exit=' } | Select-Object -First 1
+  if ($record -match '^shutdown_wait_exit=(\d+)$') { $updaterResult.shutdownWaitExitCode = [int]$Matches[1] }
+  $record = $lifecycle | Where-Object { $_ -match '^installer_exit=' } | Select-Object -First 1
+  if ($record -match '^installer_exit=(-?\d+)$') { $updaterResult.installerExitCode = [int]$Matches[1] }
+  $record = $lifecycle | Where-Object { $_ -match '^executable=' } | Select-Object -First 1
+  if ($record -match '^executable="(.+)"$') { $updaterResult.executablePath = $Matches[1] }
+  if ($lifecycle -contains "cleanup=passed") { $updaterResult.cleanupResult = "passed" }
+  elseif ($lifecycle -contains "cleanup=failed") { $updaterResult.cleanupResult = "failed" }
+  $record = $lifecycle | Where-Object { $_ -match '^process_start_command_exit=' } | Select-Object -First 1
+  if ($record -match '^process_start_command_exit=(-?\d+)$') { $updaterResult.processStartCommandExitCode = [int]$Matches[1] }
+  if ($lifecycle -contains "process_start=missing-executable") { $updaterResult.processStartResult = "failed: executable missing" }
+  if ($lifecycle -match '^process_start=passed ') { $updaterResult.processStartResult = "passed" }
+}
+if ($updaterResult.commandExitCode -ne 0) { throw "updater cmd.exe returned $($updaterResult.commandExitCode)" }
+if ($updaterResult.shutdownWaitExitCode -ne 0) { throw "updater did not observe agent shutdown (exit $($updaterResult.shutdownWaitExitCode))" }
+if ($updaterResult.installerExitCode -ne 0) { throw "updater NSIS installer exited with $($updaterResult.installerExitCode)" }
+if ($updaterResult.executablePath -ine $agentPath) { throw "updater target path '$($updaterResult.executablePath)' did not match expected '$agentPath'" }
+if ($updaterResult.cleanupResult -ne "passed" -or (Test-Path $updateDir)) {
+  $updaterResult.cleanupResult = "failed"
+  throw "updater temporary directory cleanup failed: $updateDirName"
+}
+if ($updaterResult.processStartCommandExitCode -ne 0) { throw "updater start command exited with $($updaterResult.processStartCommandExitCode)" }
+if ($lifecycle -notcontains "update_marker_cleanup=passed") { throw "updater update marker was not cleaned up" }
+if (-not (Test-Path $agentPath)) { throw "updater installer did not leave the agent installed at $agentPath" }
 $updatedAgent = $null
 for ($i = 0; $i -lt 30; $i++) {
   $updatedAgent = Get-Process -Name "openv360-agent" -ErrorAction SilentlyContinue
   if ($updatedAgent) { break }
   Start-Sleep -Seconds 1
 }
-if (-not $updatedAgent) { throw "updater-installed agent did not start after NSIS completed" }
-$scenarioResults.Add([pscustomobject]@{ scenario = "updater-install-and-temp-cleanup"; commandExitCode = $updateExit; tempDirectoryRemoved = $true; result = "passed" })
-Write-Host "PASS updater command completed installer and removed its temporary directory"
+if (-not $updatedAgent) {
+  $updaterResult.processStartResult = "failed: no running agent process"
+  throw "updater-installed agent did not start after NSIS completed (installer exit=$($updaterResult.installerExitCode); exe=$($updaterResult.executablePath); cmd exit=$($updaterResult.commandExitCode); cleanup=$($updaterResult.cleanupResult))"
+}
+$updatedAgent = @($updatedAgent)[0]
+$updatedAgentPath = $updatedAgent.Path
+$updatedAgentCommandLine = $null
+if (-not $updatedAgentPath) {
+  $updatedAgentInfo = Get-CimInstance Win32_Process -Filter "ProcessId = $($updatedAgent.Id)"
+  $updatedAgentPath = $updatedAgentInfo.ExecutablePath
+  $updatedAgentCommandLine = $updatedAgentInfo.CommandLine
+} else {
+  $updatedAgentInfo = Get-CimInstance Win32_Process -Filter "ProcessId = $($updatedAgent.Id)"
+  $updatedAgentCommandLine = $updatedAgentInfo.CommandLine
+}
+$updaterResult.processId = $updatedAgent.Id
+$updaterResult.processPath = $updatedAgentPath
+$updaterResult.processCommandLine = $updatedAgentCommandLine
+if ($updatedAgentPath -ine $agentPath) {
+  $updaterResult.processStartResult = "failed: process path mismatch"
+  throw "updater started '$updatedAgentPath' instead of '$agentPath'"
+}
+if ($updatedAgentCommandLine -notmatch '--autostart' -or $updatedAgentCommandLine -notmatch '--service') {
+  $updaterResult.processStartResult = "failed: service startup arguments missing"
+  throw "updater started the agent without the expected --autostart --service arguments: $updatedAgentCommandLine"
+}
+$updaterResult.processStartResult = "passed"
+$updaterResult.result = "passed"
+Write-Host "PASS updater lifecycle (shutdown=$($updaterResult.shutdownWaitExitCode); installer=$($updaterResult.installerExitCode); exe=$($updaterResult.executablePath); cleanup=$($updaterResult.cleanupResult); start=$($updaterResult.processStartResult); pid=$($updaterResult.processId); path=$($updaterResult.processPath); cmd=$($updaterResult.commandExitCode))"
 
 Write-Host "NOT TESTED: interactive tray visibility requires an interactive Windows desktop"
 if ($validationFailures.Count -gt 0) { throw ($validationFailures -join [Environment]::NewLine) }
 } catch {
+  if ($updaterResult -and $updaterResult.result -ne "passed" -and -not $updaterResult.error) {
+    $updaterResult.error = $_.Exception.Message
+  }
   $validationFailures.Add($_.Exception.Message)
   throw
 } finally {
   Get-Process -Name "openv360-agent" -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
+  if ($updateDir -and (Test-Path $updateDir)) {
+    try {
+      Remove-Item -LiteralPath $updateDir -Recurse -Force -ErrorAction Stop
+      $updaterResult.harnessTempCleanupResult = if (Test-Path $updateDir) { "failed" } else { "removed-after-test" }
+    } catch {
+      $updaterResult.harnessTempCleanupResult = "failed: $($_.Exception.Message)"
+      $validationFailures.Add($updaterResult.harnessTempCleanupResult)
+    }
+  } elseif ($updaterResult) {
+    $updaterResult.harnessTempCleanupResult = "already-removed"
+  }
+  if ($updateMarker) { Remove-Item -LiteralPath $updateMarker -Force -ErrorAction SilentlyContinue }
   @{
     commit = $env:GITHUB_SHA
     status = if ($validationFailures.Count -eq 0) { "passed" } else { "failed" }

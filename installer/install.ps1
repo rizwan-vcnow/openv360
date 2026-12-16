@@ -65,7 +65,8 @@ try {
   $guard = Join-Path $env:LOCALAPPDATA "openv360\openv360-guard.ps1"
   @"
 `$exe = '$exe'
-if (-not (Get-Process -Name 'openv360-agent' -ErrorAction SilentlyContinue)) {
+`$updateMarker = Join-Path `$env:APPDATA 'org.openv360.agent\update-in-progress'
+if (-not (Test-Path `$updateMarker) -and -not (Get-Process -Name 'openv360-agent' -ErrorAction SilentlyContinue)) {
   Start-Process -FilePath `$exe -ArgumentList '--autostart','--service'
 }
 "@ | Set-Content -Path $guard -Encoding UTF8

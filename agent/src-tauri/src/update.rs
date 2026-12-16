@@ -188,14 +188,54 @@ fn temp_dir() -> anyhow::Result<std::path::PathBuf> {
 
 #[cfg(any(windows, test))]
 fn windows_update_command(dir: &std::path::Path) -> String {
-    // cmd runs the installer synchronously. The directory is removed only after
-    // NSIS exits, so the running installer never loses its executable. Use the
-    // generated directory name relative to its parent to avoid interpolating an
-    // arbitrary TEMP path into cmd.exe syntax.
+    // Wait for the agent's clean shutdown, then run NSIS synchronously. The
+    // installer is removed only after NSIS exits. Silent NSIS installs do not
+    // guarantee the finish-page app launch, so start the installed current-user
+    // executable explicitly after cleanup. Use the generated directory name
+    // relative to its parent rather than interpolating an arbitrary TEMP path.
     let dir_name = dir.file_name().expect("update temp directory has a name").to_string_lossy();
-    format!(
-        "timeout /t 5 >nul & \"{dir_name}\\openv360-setup.exe\" /S & rmdir /s /q \"{dir_name}\""
-    )
+    let log = r#""%TEMP%\openv360-update.log""#;
+    let marker = r#""%APPDATA%\org.openv360.agent\update-in-progress""#;
+    let exe = r#""%LOCALAPPDATA%\openv360\openv360-agent.exe""#;
+    [
+        format!(r#"echo updater_started>{log}"#),
+        r#"powershell.exe -NoProfile -NonInteractive -Command "$deadline = (Get-Date).AddSeconds(30); while ((Get-Process -Name 'openv360-agent' -ErrorAction SilentlyContinue) -and (Get-Date) -lt $deadline) { Start-Sleep -Milliseconds 250 }; if (Get-Process -Name 'openv360-agent' -ErrorAction SilentlyContinue) { exit 4 }""#.to_string(),
+        r#"set "SHUTDOWN_WAIT_EXIT=!ERRORLEVEL!""#.to_string(),
+        format!(r#"echo shutdown_wait_exit=!SHUTDOWN_WAIT_EXIT!>>{log}"#),
+        format!(r#"if not "!SHUTDOWN_WAIT_EXIT!"=="0" (rmdir /s /q "{dir_name}" & del /q {marker} >nul 2>&1 & exit /b !SHUTDOWN_WAIT_EXIT!)"#),
+        format!(r#""{dir_name}\openv360-setup.exe" /S"#),
+        r#"set "INSTALLER_EXIT=!ERRORLEVEL!""#.to_string(),
+        format!(r#"echo installer_exit=!INSTALLER_EXIT!>>{log}"#),
+        format!(r#"echo executable="%LOCALAPPDATA%\openv360\openv360-agent.exe">>{log}"#),
+        format!(r#"rmdir /s /q "{dir_name}""#),
+        format!(r#"if exist "{dir_name}" (echo cleanup=failed>>{log} & del /q {marker} >nul 2>&1 & exit /b 2)"#),
+        format!(r#"echo cleanup=passed>>{log}"#),
+        format!(r#"if not "!INSTALLER_EXIT!"=="0" (del /q {marker} >nul 2>&1 & exit /b !INSTALLER_EXIT!)"#),
+        format!(r#"if not exist {exe} (echo process_start=missing-executable>>{log} & del /q {marker} >nul 2>&1 & exit /b 3)"#),
+        format!(r#"start "" {exe} --autostart --service"#),
+        r#"set "START_EXIT=!ERRORLEVEL!""#.to_string(),
+        format!(r#"echo process_start_command_exit=!START_EXIT!>>{log}"#),
+        format!(r#"if not "!START_EXIT!"=="0" (echo process_start=failed>>{log} & del /q {marker} >nul 2>&1 & exit /b !START_EXIT!)"#),
+        r#"powershell.exe -NoProfile -NonInteractive -Command "$deadline = (Get-Date).AddSeconds(30); do { $p = Get-Process -Name 'openv360-agent' -ErrorAction SilentlyContinue | Select-Object -First 1; if ($p) { break }; Start-Sleep -Milliseconds 250 } while ((Get-Date) -lt $deadline); if (-not $p) { exit 5 }; Add-Content -LiteralPath (Join-Path $env:TEMP 'openv360-update.log') -Value ('process_start=passed pid=' + $p.Id + ' path=' + $p.Path)""#.to_string(),
+        r#"set "START_WAIT_EXIT=!ERRORLEVEL!""#.to_string(),
+        format!(r#"if not "!START_WAIT_EXIT!"=="0" (echo process_start=failed>>{log} & del /q {marker} >nul 2>&1 & exit /b !START_WAIT_EXIT!)"#),
+        format!(r#"del /q {marker} >nul 2>&1"#),
+        format!(r#"if exist {marker} (echo update_marker_cleanup=failed>>{log} & exit /b 6)"#),
+        format!(r#"echo update_marker_cleanup=passed>>{log}"#),
+        r#"exit /b 0"#.to_string(),
+    ]
+    .join(" & ")
+}
+
+#[cfg(windows)]
+fn windows_update_marker() -> anyhow::Result<std::path::PathBuf> {
+    let app_data = std::env::var_os("APPDATA")
+        .ok_or_else(|| anyhow::anyhow!("APPDATA is unavailable for the per-user update marker"))?;
+    let config_dir = std::path::PathBuf::from(app_data).join("org.openv360.agent");
+    std::fs::create_dir_all(&config_dir)?;
+    let marker = config_dir.join("update-in-progress");
+    std::fs::write(&marker, b"Openv360 update in progress\n")?;
+    Ok(marker)
 }
 
 #[cfg(unix)]
@@ -283,8 +323,7 @@ async fn apply(
 }
 
 // ---------- Windows ----------
-// Run the NSIS setup silently; the scheduled task (or the installer itself)
-// relaunches the new build.
+// Run the NSIS setup silently, then launch the installed current-user agent.
 #[cfg(windows)]
 async fn apply(
     client: &crate::api::Client,
@@ -298,18 +337,26 @@ async fn apply(
         let _ = std::fs::remove_dir_all(&dir);
         return Err(err);
     }
-    // Wait a few seconds so this process has exited (NSIS can't replace a running
-    // exe), then run the installer silently and detached.
+    // The detached updater waits for this process to exit before replacing its
+    // executable, then re-launches it with the service watchdog enabled.
     let cmd = windows_update_command(&dir);
     let Some(temp_parent) = dir.parent() else {
         let _ = std::fs::remove_dir_all(&dir);
         anyhow::bail!("update temp directory has no parent");
     };
-    if let Err(err) = Command::new("cmd").current_dir(temp_parent).args(["/C", &cmd]).spawn() {
+    let marker = match windows_update_marker() {
+        Ok(marker) => marker,
+        Err(err) => {
+            let _ = std::fs::remove_dir_all(&dir);
+            return Err(err);
+        }
+    };
+    if let Err(err) = Command::new("cmd").current_dir(temp_parent).args(["/V:ON", "/C", &cmd]).spawn() {
+        let _ = std::fs::remove_file(marker);
         let _ = std::fs::remove_dir_all(&dir);
         return Err(err.into());
     }
-    log::info!("launched Windows installer (/S) to update");
+    log::info!("launched Windows updater; it will wait for agent exit, install, clean up, and start the current-user agent");
     Ok(())
 }
 
@@ -346,11 +393,25 @@ mod tests {
     }
 
     #[test]
-    fn windows_update_command_places_cleanup_after_installer() {
+    fn windows_update_command_waits_installs_cleans_and_starts_current_user_agent() {
         let dir = std::path::Path::new("openv360-update-test");
         let command = windows_update_command(dir);
+        let wait = command.find("Get-Process -Name 'openv360-agent'").unwrap();
         let installer = command.find(r#""openv360-update-test\openv360-setup.exe" /S"#).unwrap();
-        let cleanup = command.find(r#"rmdir /s /q "openv360-update-test""#).unwrap();
+        let installer_cleanup_offset = command[installer..].find(r#"rmdir /s /q "openv360-update-test""#).unwrap();
+        let cleanup = installer + installer_cleanup_offset;
+        let installed_exe = command.find(r#"if not exist "%LOCALAPPDATA%\openv360\openv360-agent.exe""#).unwrap();
+        let launch = command.find(r#"start "" "%LOCALAPPDATA%\openv360\openv360-agent.exe""#).unwrap();
+        assert!(wait < installer);
         assert!(installer < cleanup);
+        assert!(cleanup < installed_exe);
+        assert!(installed_exe < launch);
+        assert!(command.contains("--autostart --service"));
+        assert!(command.contains("set \"INSTALLER_EXIT=!ERRORLEVEL!\""));
+        assert!(command.contains("cleanup=passed"));
+        assert!(command.contains("process_start_command_exit=!START_EXIT!"));
+        assert!(command.contains(r#""%APPDATA%\org.openv360.agent\update-in-progress""#));
+        assert!(command.contains("update_marker_cleanup=passed"));
+        assert!(command.contains("process_start=passed pid="));
     }
 }
