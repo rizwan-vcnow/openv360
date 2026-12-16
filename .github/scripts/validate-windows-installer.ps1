@@ -101,47 +101,63 @@ if ($Child) {
   }
 
   $script:ValidationInstallerHash = $null
+  $global:LASTEXITCODE = 0
   & $InstallerScript -Server "https://validation.invalid" -ReleaseBase "https://validation.invalid/downloads"
-  exit 0
+  $installerExitCode = $global:LASTEXITCODE
+  exit $installerExitCode
 }
 
 New-Item -ItemType Directory -Force $ResultsDirectory | Out-Null
 Start-Transcript -Path (Join-Path $ResultsDirectory "windows-validation.log") -Force | Out-Null
-try {
 $scenarioResults = [System.Collections.Generic.List[object]]::new()
+$validationFailures = [System.Collections.Generic.List[string]]::new()
+try {
 $childHost = Join-Path $PSHOME "pwsh.exe"
 
 foreach ($case in @("valid", "missing", "malformed", "incorrect")) {
   $eventsPath = Join-Path $ResultsDirectory "$case-events.txt"
+  $childLogPath = Join-Path $ResultsDirectory "$case-child.log"
   Remove-Item $eventsPath -Force -ErrorAction SilentlyContinue
+  [IO.File]::WriteAllText($eventsPath, "")
   $env:OPENV360_VALIDATION_EVENTS = $eventsPath
   $env:OPENV360_VALIDATION_SCENARIO = $case
-  & $childHost -NoProfile -NonInteractive -ExecutionPolicy Bypass -File $PSCommandPath `
-    -Child -Scenario $case `
-    -InstallerScript (Resolve-Path $InstallerScript).Path `
-    -BuiltInstaller (Resolve-Path $BuiltInstaller).Path `
-    -ResultsDirectory (Resolve-Path $ResultsDirectory).Path
-  $childExit = $LASTEXITCODE
+  $childExit = -1
   $events = @()
-  if (Test-Path $eventsPath) { $events = @(Get-Content -LiteralPath $eventsPath) }
+  $caseResult = "passed"
+  $caseError = $null
+  try {
+    & $childHost -NoProfile -NonInteractive -ExecutionPolicy Bypass -File $PSCommandPath `
+      -Child -Scenario $case `
+      -InstallerScript (Resolve-Path $InstallerScript).Path `
+      -BuiltInstaller (Resolve-Path $BuiltInstaller).Path `
+      -ResultsDirectory (Resolve-Path $ResultsDirectory).Path *> $childLogPath
+    $childExit = $LASTEXITCODE
+    Get-Content -LiteralPath $childLogPath | ForEach-Object { Write-Host $_ }
+    if (Test-Path $eventsPath) { $events = @(Get-Content -LiteralPath $eventsPath) }
 
-  if ($case -eq "valid") {
-    if ($childExit -ne 0) { throw "valid checksum scenario exited with $childExit" }
-    $verifyAt = [Array]::IndexOf([string[]]$events, "checksum-verified")
-    $stopAt = [Array]::IndexOf([string[]]$events, "existing-agent-stopped")
-    $installerAt = [Array]::IndexOf([string[]]$events, "installer-launched")
-    $agentAt = [Array]::IndexOf([string[]]$events, "agent-started")
-    if (-not ($verifyAt -ge 0 -and $verifyAt -lt $stopAt -and $stopAt -lt $installerAt -and $installerAt -lt $agentAt)) {
-      throw "valid scenario did not verify checksum before stopping/replacing the existing agent: $($events -join ', ')"
+    if ($case -eq "valid") {
+      if ($childExit -ne 0) { throw "valid checksum scenario exited with $childExit" }
+      $verifyAt = [Array]::IndexOf([string[]]$events, "checksum-verified")
+      $stopAt = [Array]::IndexOf([string[]]$events, "existing-agent-stopped")
+      $installerAt = [Array]::IndexOf([string[]]$events, "installer-launched")
+      $agentAt = [Array]::IndexOf([string[]]$events, "agent-started")
+      if (-not ($verifyAt -ge 0 -and $verifyAt -lt $stopAt -and $stopAt -lt $installerAt -and $installerAt -lt $agentAt)) {
+        throw "valid scenario did not verify checksum before stopping/replacing the existing agent: $($events -join ', ')"
+      }
+    } else {
+      if ($childExit -ne 1) { throw "$case checksum scenario exited with $childExit instead of refusing installation" }
+      if ($events -contains "existing-agent-stopped" -or $events -contains "installer-launched" -or $events -contains "agent-started") {
+        throw "$case checksum scenario affected the installed agent: $($events -join ', ')"
+      }
     }
-  } else {
-    if ($childExit -ne 1) { throw "$case checksum scenario exited with $childExit instead of refusing installation" }
-    if ($events -contains "existing-agent-stopped" -or $events -contains "installer-launched" -or $events -contains "agent-started") {
-      throw "$case checksum scenario affected the installed agent: $($events -join ', ')"
-    }
+  } catch {
+    $caseResult = "failed"
+    $caseError = $_.Exception.Message
+    $validationFailures.Add("$case checksum scenario: $caseError")
   }
-  $scenarioResults.Add([pscustomobject]@{ scenario = $case; exitCode = $childExit; events = $events; result = "passed" })
-  Write-Host "PASS installer checksum scenario: $case"
+  $scenarioResults.Add([pscustomobject]@{ scenario = $case; exitCode = $childExit; events = $events; log = (Split-Path $childLogPath -Leaf); result = $caseResult; error = $caseError })
+  if ($caseResult -eq "passed") { Write-Host "PASS installer checksum scenario: $case" }
+  else { Write-Host "FAIL installer checksum scenario: $case — $caseError" }
 }
 
 $builtInstallerPath = (Resolve-Path $BuiltInstaller).Path
@@ -191,14 +207,19 @@ if (-not $updatedAgent) { throw "updater-installed agent did not start after NSI
 $scenarioResults.Add([pscustomobject]@{ scenario = "updater-install-and-temp-cleanup"; commandExitCode = $updateExit; tempDirectoryRemoved = $true; result = "passed" })
 Write-Host "PASS updater command completed installer and removed its temporary directory"
 
-@{
-  commit = $env:GITHUB_SHA
-  scenarios = $scenarioResults
-  interactiveTrayVisibility = "not tested; GitHub-hosted runner does not provide a validated interactive desktop"
-} | ConvertTo-Json -Depth 8 | Set-Content -LiteralPath (Join-Path $ResultsDirectory "windows-validation.json")
-
-Get-Process -Name "openv360-agent" -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
 Write-Host "NOT TESTED: interactive tray visibility requires an interactive Windows desktop"
+if ($validationFailures.Count -gt 0) { throw ($validationFailures -join [Environment]::NewLine) }
+} catch {
+  $validationFailures.Add($_.Exception.Message)
+  throw
 } finally {
+  Get-Process -Name "openv360-agent" -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
+  @{
+    commit = $env:GITHUB_SHA
+    status = if ($validationFailures.Count -eq 0) { "passed" } else { "failed" }
+    failures = @($validationFailures)
+    scenarios = $scenarioResults
+    interactiveTrayVisibility = "not tested; GitHub-hosted runner does not provide a validated interactive desktop"
+  } | ConvertTo-Json -Depth 8 | Set-Content -LiteralPath (Join-Path $ResultsDirectory "windows-validation.json")
   Stop-Transcript | Out-Null
 }
