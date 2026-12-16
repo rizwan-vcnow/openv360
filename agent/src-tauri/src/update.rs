@@ -346,12 +346,11 @@ mod tests {
     }
 
     #[test]
-    fn windows_update_waits_for_installer_before_removing_temp_directory() {
-        let dir = std::path::Path::new(r"C:\Temp\openv360-update-test");
+    fn windows_update_command_places_cleanup_after_installer() {
+        let dir = std::path::Path::new("openv360-update-test");
         let command = windows_update_command(dir);
-        let installer = command.find("openv360-update-test\\openv360-setup.exe\" /S").unwrap();
-        let cleanup = command.find("rmdir /s /q").unwrap();
+        let installer = command.find(r#""openv360-update-test\openv360-setup.exe" /S"#).unwrap();
+        let cleanup = command.find(r#"rmdir /s /q "openv360-update-test""#).unwrap();
         assert!(installer < cleanup);
-        assert!(command.contains(r#""openv360-update-test""#));
     }
 }
