@@ -124,7 +124,7 @@ export function SettingsPage() {
             <span className="muted">minutes between screenshots</span>
           </div>
         </label>
-        <Toggle label="Blur screenshots" hint="Blur on the device before upload, so text is unreadable." checked={s.screenshotBlur} disabled={!s.screenshotsEnabled} onChange={(v) => set("screenshotBlur", v)} />
+        <Toggle label="Blur screenshots" hint="Blurs the whole image on the device before upload. This is not selective masking of sensitive fields." checked={s.screenshotBlur} disabled={!s.screenshotsEnabled} onChange={(v) => set("screenshotBlur", v)} />
         <label className={s.screenshotsEnabled ? "" : "disabled"}>
           Pause when idle for
           <div className="row">
@@ -143,7 +143,7 @@ export function SettingsPage() {
             <span className="muted">minutes without keyboard or mouse input</span>
           </div>
         </label>
-        <Toggle label="Record window titles" hint="Titles show document and page names. Turn off to record app names only." checked={s.trackWindowTitles} onChange={(v) => set("trackWindowTitles", v)} />
+        <Toggle label="Record window titles" hint="When on, titles can include document and page names. When off, only app names are recorded." checked={s.trackWindowTitles} onChange={(v) => set("trackWindowTitles", v)} />
 
         <h2 className="card-title">Work schedule</h2>
         <p className="muted">Used by the Attendance report to flag late arrivals and non-workdays.</p>

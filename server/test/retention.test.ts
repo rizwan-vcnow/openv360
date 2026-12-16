@@ -135,4 +135,21 @@ describe.skipIf(!DATABASE_URL)("retention (postgres)", () => {
     expect(r.segments).toBe(0);
     expect(await countRows("segments", "id", straddle)).toBe(1);
   });
+
+  it("keeps records exactly on the cutoff because expiry is strictly older-than", async () => {
+    const now = Date.now();
+    const cutoff = now - 30 * DAY_MS;
+    await db.query("DELETE FROM segments; DELETE FROM sessions; DELETE FROM screenshots;");
+    await db.query("UPDATE settings SET retention_days = 30 WHERE id = 1");
+    const segment = await mkSegment(cutoff - 1000, cutoff);
+    const session = await mkSession(cutoff);
+    const screenshot = await mkScreenshot(cutoff);
+
+    const result = await runRetentionOnce(db, config, now);
+    expect(result).toMatchObject({ screenshots: 0, segments: 0, sessions: 0, cutoff });
+    expect(await countRows("segments", "id", segment)).toBe(1);
+    expect(await countRows("sessions", "id", session)).toBe(1);
+    expect(await countRows("screenshots", "id", screenshot.id)).toBe(1);
+    expect(await exists(screenshot.abs)).toBe(true);
+  });
 });

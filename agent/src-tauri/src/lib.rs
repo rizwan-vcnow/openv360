@@ -560,7 +560,7 @@ fn spawn_loops(app: AppHandle) {
                 at: now_ms(),
                 idle_ms: idle.unwrap_or(0),
                 app: win.app,
-                title: if titles { win.title } else { String::new() },
+                title: config::recorded_window_title(win.title, titles),
                 meeting,
             };
             // Publish the current idle for the screenshot loop. A live meeting

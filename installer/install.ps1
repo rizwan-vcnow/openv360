@@ -18,7 +18,8 @@ function Die($m) { Write-Host "error: $m" -ForegroundColor Red; exit 1 }
 if ($Server -like "__OPENV360*" -or -not $Server) { Die "no server address. Use -Server https://your-server -Code ABCD-EFGH" }
 $Server = $Server.TrimEnd("/")
 if ($ReleaseBase -like "__OPENV360*" -or -not $ReleaseBase) { $ReleaseBase = "$Server/downloads" }
-if ($Server -notmatch '^https?://[A-Za-z0-9.:_/-]+$') { Die "invalid server address: $Server" }
+if ($Server -notmatch '^https://[A-Za-z0-9.:_/-]+$') { Die "server address must use HTTPS" }
+if ($ReleaseBase -notmatch '^https://[A-Za-z0-9.:_/-]+$') { Die "release base must use HTTPS" }
 if ($Code) {
   $Code = $Code.ToUpper()
   if ($Code -notmatch '^[A-Z0-9]{4}-?[A-Z0-9]{4}$') { Die "enrollment code should look like ABCD-EFGH" }
@@ -26,8 +27,21 @@ if ($Code) {
 if (-not [Environment]::Is64BitOperatingSystem) { Die "openv360 needs 64-bit Windows" }
 
 $tmp = Join-Path $env:TEMP "openv360-setup-$([guid]::NewGuid()).exe"
+$checksumFile = "$tmp.sha256"
+$artifactUrl = "$ReleaseBase/openv360-agent_x64-setup.exe"
 Say "Downloading openv360"
-Invoke-WebRequest -UseBasicParsing -Uri "$ReleaseBase/openv360-agent_x64-setup.exe" -OutFile $tmp
+try {
+  Invoke-WebRequest -UseBasicParsing -Uri $artifactUrl -OutFile $tmp
+  Invoke-WebRequest -UseBasicParsing -Uri "$artifactUrl.sha256" -OutFile $checksumFile
+  $expected = (Get-Content -Raw -Path $checksumFile).Trim()
+  if ($expected -notmatch '^[A-Fa-f0-9]{64}$') { throw "checksum sidecar is missing or malformed" }
+  $actual = (Get-FileHash -Algorithm SHA256 -Path $tmp).Hash
+  if ($actual -ine $expected) { throw "downloaded installer does not match its SHA-256 checksum" }
+} catch {
+  Remove-Item $tmp, $checksumFile -Force -ErrorAction SilentlyContinue
+  Die "download or checksum verification failed: $($_.Exception.Message)"
+}
+Remove-Item $checksumFile -Force -ErrorAction SilentlyContinue
 
 Get-Process openv360-agent -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
 Say "Installing"

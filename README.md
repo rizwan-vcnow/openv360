@@ -88,7 +88,8 @@ You need a Linux server (Ubuntu 22.04 / 24.04 / 26.04 or Debian 12+) with a doma
 ### 1. Install the server (one command)
 
 ```sh
-curl -fsSL https://raw.githubusercontent.com/Mrhudson69/openv360/main/deploy/setup-server.sh | sudo bash
+# Replace FULL_REVIEWED_COMMIT_SHA with the reviewed commit containing the server fixes.
+curl -fsSL https://raw.githubusercontent.com/Mrhudson69/openv360/FULL_REVIEWED_COMMIT_SHA/deploy/setup-server.sh | sudo env OPENV360_REF=FULL_REVIEWED_COMMIT_SHA bash
 ```
 
 This installs Docker, PostgreSQL, the openv360 server and dashboard, and provisions **automatic HTTPS** (Caddy + Let's Encrypt). It asks for your organization name, domain, and the first admin account, then prints your dashboard URL.
@@ -129,11 +130,11 @@ The agent downloads, installs (per-user — no admin needed), connects to your s
 **Server** — update in place; data and secrets are preserved:
 
 ```sh
-sudo openv360 update      # git pull + rebuild + restart
+sudo openv360 update FULL_REVIEWED_COMMIT_SHA  # pinned code + rebuild + restart
 openv360 status           # health, version, and management commands
 ```
 
-(`openv360` also supports `logs`, `restart`, `stop`, `start`, and `backup`.)
+(`openv360` also supports `logs`, `restart`, `stop`, `start`, and encrypted `backup`.)
 
 **Agents** update themselves — within about an hour of a new release, with no action per machine (the server auto-detects the latest version from GitHub Releases). To push an update to a device immediately, restart its agent; it checks ~60 s after launch. Air-gapped servers can pin the version with `OPENV360_LATEST_VERSION` in `.env`.
 

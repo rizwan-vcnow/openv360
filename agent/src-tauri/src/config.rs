@@ -30,7 +30,7 @@ impl Default for Settings {
         Self {
             screenshots_enabled: true,
             screenshot_interval_sec: 600,
-            screenshot_blur: false,
+            screenshot_blur: true,
             idle_threshold_sec: 300,
             screenshot_idle_stop_sec: default_idle_stop(),
             track_window_titles: true,
@@ -111,6 +111,11 @@ impl Config {
         std::fs::rename(&tmp, path)?;
         Ok(())
     }
+}
+
+/// Return a title for activity storage only when the administrator enabled it.
+pub fn recorded_window_title(title: String, enabled: bool) -> String {
+    if enabled { title } else { String::new() }
 }
 
 /// Enrollment details dropped by the one-command installer
@@ -197,5 +202,21 @@ mod tests {
         .unwrap();
         assert!(!s.screenshots_enabled && s.screenshot_blur);
         assert_eq!(s.screenshot_interval_sec, 60);
+    }
+
+    #[test]
+    fn window_title_setting_controls_stored_title() {
+        assert_eq!(recorded_window_title("Private document".into(), true), "Private document");
+        assert_eq!(recorded_window_title("Private document".into(), false), "");
+    }
+
+    #[test]
+    fn privacy_defaults_are_enabled_for_new_agents() {
+        let settings = Settings::default();
+        assert!(settings.screenshots_enabled);
+        assert!(settings.screenshot_blur);
+        assert_eq!(settings.screenshot_interval_sec, 600);
+        assert_eq!(settings.screenshot_idle_stop_sec, 600);
+        assert!(settings.track_window_titles);
     }
 }

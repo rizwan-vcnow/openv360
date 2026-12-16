@@ -35,7 +35,10 @@ export async function buildApp(db: Db, config: Config, opts: { logger?: boolean 
     reply.code(status).send({ error: status >= 500 ? "internal server error" : err.message });
   });
 
-  app.get("/api/health", async () => ({ ok: true, version: VERSION }));
+  app.get("/api/health", async () => {
+    await db.query("SELECT 1");
+    return { ok: true, database: true, version: VERSION };
+  });
 
   await app.register(agentRoutes, { db, config });
   await app.register(adminRoutes, { db, config });

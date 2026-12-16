@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # openv360 server setup for Ubuntu 22.04 / 24.04 / 26.04 (and Debian 12+).
 #
-#   curl -fsSL https://raw.githubusercontent.com/OWNER/openv360/main/deploy/setup-server.sh | sudo bash
+#   curl -fsSL https://raw.githubusercontent.com/OWNER/openv360/FULL_REVIEWED_COMMIT_SHA/deploy/setup-server.sh \
+#     | sudo env OPENV360_REF=FULL_REVIEWED_COMMIT_SHA bash
 #
 # Asks for: organisation name, domain (or IP), admin name/email/password.
 # Everything else is automatic: Docker, PostgreSQL, the server + dashboard,
@@ -16,7 +17,7 @@
 set -euo pipefail
 
 OPENV360_REPO="${OPENV360_REPO:-https://github.com/Mrhudson69/openv360.git}"
-OPENV360_BRANCH="${OPENV360_BRANCH:-main}"
+OPENV360_REF="${OPENV360_REF:-}"
 INSTALL_DIR="${INSTALL_DIR:-/opt/openv360}"
 ASSUME_YES=0
 CADDY=1   # --no-caddy / --proxy: run behind your own reverse proxy (nginx, Traefik, …) instead of the bundled Caddy
@@ -98,6 +99,7 @@ EXISTING_ENV="$INSTALL_DIR/.env"
 if [[ -f "$EXISTING_ENV" ]]; then
   say "Existing installation found in $INSTALL_DIR — updating it (data and secrets are kept)."
   SITE_ADDRESS=$(env_get SITE_ADDRESS); PUBLIC_URL=$(env_get PUBLIC_URL); ADMIN_EMAIL=$(env_get ADMIN_EMAIL)
+  OPENV360_REF=${OPENV360_REF:-$(env_get OPENV360_REF)}
   UPDATE_ONLY=1
 else
   UPDATE_ONLY=0
@@ -150,7 +152,7 @@ fi
 say "Installing system packages"
 export DEBIAN_FRONTEND=noninteractive
 apt-get update -qq
-apt-get install -y -qq ca-certificates curl git openssl dnsutils >/dev/null
+apt-get install -y -qq ca-certificates curl git openssl dnsutils age >/dev/null
 
 if ! command -v docker >/dev/null || ! docker compose version >/dev/null 2>&1; then
   say "Installing Docker"
@@ -164,24 +166,66 @@ ok "Docker $(docker version --format '{{.Server.Version}}' 2>/dev/null)"
 
 # ---------------------------------------------------------------- code
 SCRIPT_DIR=$(cd "$(dirname "${BASH_SOURCE[0]:-$0}")" 2>/dev/null && pwd || echo "")
-if [[ -n "$SCRIPT_DIR" && -f "$SCRIPT_DIR/../docker-compose.yml" && -d "$SCRIPT_DIR/../server" ]]; then
+if [[ -n "$SCRIPT_DIR" && -f "$SCRIPT_DIR/../docker-compose.yml" && -d "$SCRIPT_DIR/../server" && "$UPDATE_ONLY" == 0 ]]; then
   SRC=$(cd "$SCRIPT_DIR/.." && pwd)
-  if [[ "$SRC" != "$INSTALL_DIR" ]]; then
-    say "Copying code from $SRC"
-    mkdir -p "$INSTALL_DIR"
-    tar -C "$SRC" --exclude=node_modules --exclude=target --exclude=.git --exclude=.env -cf - . \
-      | tar -C "$INSTALL_DIR" -xf -
+  if [[ "$SRC" == "$INSTALL_DIR" ]]; then
+    git -C "$SRC" diff --quiet && git -C "$SRC" diff --cached --quiet \
+      || die "source checkout has uncommitted changes; commit the reviewed source before preparing a pinned installation"
+    [[ -z "$(git -C "$SRC" status --porcelain)" ]] \
+      || die "source checkout has untracked changes; commit or remove them before preparing a pinned installation"
+    source_ref=$(git -C "$SRC" rev-parse HEAD)
+    if [[ -n "$OPENV360_REF" ]]; then
+      requested_source_ref=$(git -C "$SRC" rev-parse "${OPENV360_REF}^{commit}" 2>/dev/null || true)
+      [[ "$requested_source_ref" == "$source_ref" ]] \
+        || die "OPENV360_REF does not resolve to the clean local source commit ($source_ref)"
+    fi
+    OPENV360_REF=$source_ref
+  else
+    if [[ -d "$SRC/.git" ]]; then
+      git -C "$SRC" diff --quiet && git -C "$SRC" diff --cached --quiet \
+        || die "source checkout has uncommitted changes; commit the reviewed source before preparing a pinned installation"
+      [[ -n "$(git -C "$SRC" status --porcelain)" ]] \
+        && die "source checkout has tracked changes; commit the reviewed source before preparing a pinned installation"
+      source_ref=$(git -C "$SRC" rev-parse HEAD)
+      if [[ -n "$OPENV360_REF" ]]; then
+        requested_source_ref=$(git -C "$SRC" rev-parse "${OPENV360_REF}^{commit}" 2>/dev/null || true)
+        [[ "$requested_source_ref" == "$source_ref" ]] \
+          || die "OPENV360_REF does not resolve to the clean local source commit ($source_ref)"
+      fi
+      OPENV360_REF=$source_ref
+    else
+      die "local source must be a clean Git checkout so it can be pinned"
+    fi
+    [[ ! -e "$INSTALL_DIR" ]] || die "install path already exists; inspect it and choose an empty INSTALL_DIR"
+    [[ ! -e "$INSTALL_DIR.tmp" ]] || die "temporary install path already exists; inspect it before retrying"
+    say "Fetching reviewed source commit $OPENV360_REF from $OPENV360_REPO"
+    mkdir -p "$(dirname "$INSTALL_DIR")"
+    git clone -q "$OPENV360_REPO" "$INSTALL_DIR.tmp"
+    git -C "$INSTALL_DIR.tmp" fetch -q origin "$OPENV360_REF"
+    git -C "$INSTALL_DIR.tmp" checkout -q --detach FETCH_HEAD
+    OPENV360_REF=$(git -C "$INSTALL_DIR.tmp" rev-parse HEAD)
+    mv "$INSTALL_DIR.tmp" "$INSTALL_DIR"
   fi
 elif [[ -d "$INSTALL_DIR/.git" ]]; then
-  say "Updating code"
-  git -C "$INSTALL_DIR" fetch -q origin "$OPENV360_BRANCH"
-  git -C "$INSTALL_DIR" reset -q --hard "origin/$OPENV360_BRANCH"
+  [[ -n "$OPENV360_REF" ]] || die "set OPENV360_REF to a reviewed tag or full commit SHA"
+  git -C "$INSTALL_DIR" status --porcelain | grep -q . && die "install checkout has local changes; refusing to overwrite them"
+  say "Checking out pinned source $OPENV360_REF"
+  git -C "$INSTALL_DIR" fetch -q --tags origin "$OPENV360_REF"
+  git -C "$INSTALL_DIR" checkout -q --detach FETCH_HEAD
+  OPENV360_REF=$(git -C "$INSTALL_DIR" rev-parse HEAD)
 else
   [[ "$OPENV360_REPO" != *CHANGE-ME* ]] || die "set OPENV360_REPO to your openv360 git repository URL"
+  [[ "$OPENV360_REF" =~ ^(v?[0-9]+\.[0-9]+\.[0-9]+|[0-9a-fA-F]{40})$ ]] \
+    || die "set OPENV360_REF to a reviewed version tag or full commit SHA"
   say "Downloading openv360 from $OPENV360_REPO"
-  mkdir -p "$INSTALL_DIR"
-  git clone -q --depth 1 -b "$OPENV360_BRANCH" "$OPENV360_REPO" "$INSTALL_DIR.tmp"
-  cp -a "$INSTALL_DIR.tmp/." "$INSTALL_DIR/"; rm -rf "$INSTALL_DIR.tmp"
+  [[ ! -e "$INSTALL_DIR" ]] || die "install path already exists; inspect it and choose an empty INSTALL_DIR"
+  [[ ! -e "$INSTALL_DIR.tmp" ]] || die "temporary install path already exists; inspect it before retrying"
+  mkdir -p "$(dirname "$INSTALL_DIR")"
+  git clone -q "$OPENV360_REPO" "$INSTALL_DIR.tmp"
+  git -C "$INSTALL_DIR.tmp" fetch -q --tags origin "$OPENV360_REF"
+  git -C "$INSTALL_DIR.tmp" checkout -q --detach FETCH_HEAD
+  OPENV360_REF=$(git -C "$INSTALL_DIR.tmp" rev-parse HEAD)
+  mv "$INSTALL_DIR.tmp" "$INSTALL_DIR"
 fi
 cd "$INSTALL_DIR"
 
@@ -213,6 +257,9 @@ ADMIN_NAME=$(env_quote "$ADMIN_NAME")
 ADMIN_EMAIL=$ADMIN_EMAIL
 ADMIN_PASSWORD=$(env_quote "$ADMIN_PASSWORD")
 GITHUB_RELEASES_URL=${GITHUB_RELEASES_URL:-}
+BACKUP_AGE_RECIPIENT=${BACKUP_AGE_RECIPIENT:-}
+OPENV360_REF=$OPENV360_REF
+OPENV360_FIRST_INSTALL=true
 ENV
   umask 022
 fi
@@ -268,16 +315,10 @@ case "\${1:-help}" in
   stop)    docker compose stop ;;
   start)   docker compose up -d ;;
   update)
-    if [[ -d .git ]]; then git pull -q --ff-only; fi
-    docker compose up -d --build --remove-orphans
-    docker image prune -f >/dev/null ;;
+    bash deploy/update-server.sh "\${2:-}" ;;
   backup)
-    out="\${2:-$INSTALL_DIR/backups}"; mkdir -p "\$out"
-    ts=\$(date +%Y%m%d-%H%M%S)
-    docker compose exec -T db pg_dump -U openv360 -d openv360 | gzip > "\$out/db-\$ts.sql.gz"
-    docker compose exec -T server tar -C /data -czf - . > "\$out/files-\$ts.tar.gz"
-    echo "Backup written to \$out (db-\$ts.sql.gz, files-\$ts.tar.gz)" ;;
-  *) echo "usage: openv360 {status|logs [service]|restart|stop|start|update|backup [dir]}" ;;
+    bash deploy/backup.sh "\${2:-}" ;;
+  *) echo "usage: openv360 {status|logs [service]|restart|stop|start|update <version-tag-or-full-commit-sha>|backup [dir]}" ;;
 esac
 CTL
 chmod 755 /usr/local/bin/openv360
@@ -327,6 +368,6 @@ cat <<DONE
     macOS / Linux : curl -fsSL $PUBLIC_URL/install.sh | sh -s -- --code ABCD-EFGH
     Windows       : & ([scriptblock]::Create((irm $PUBLIC_URL/install.ps1))) -Code ABCD-EFGH
 
-  Manage the server with:  openv360 status | logs | update | backup | restart
+  Manage the server with:  openv360 status | logs | update <tag-or-commit-sha> | backup | restart
   Configuration:           $INSTALL_DIR/.env
 DONE

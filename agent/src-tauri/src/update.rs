@@ -13,6 +13,28 @@
 use crate::Agent;
 use std::process::Command;
 
+#[cfg(any(target_os = "macos", windows, test))]
+fn select_checksum(provided: Option<&str>, sidecar: Option<&str>, required: bool) -> anyhow::Result<Option<String>> {
+    let value = provided.or(sidecar).map(str::trim);
+    let Some(value) = value else {
+        anyhow::ensure!(!required, "required SHA-256 checksum is missing");
+        return Ok(None);
+    };
+    anyhow::ensure!(
+        value.len() == 64 && value.bytes().all(|b| b.is_ascii_hexdigit()),
+        "SHA-256 checksum is malformed"
+    );
+    Ok(Some(value.to_ascii_lowercase()))
+}
+
+#[cfg(any(target_os = "macos", windows, test))]
+fn verify_sha256(bytes: &[u8], expected: &str) -> anyhow::Result<()> {
+    use sha2::{Digest, Sha256};
+    let actual = hex::encode(Sha256::digest(bytes));
+    anyhow::ensure!(actual.eq_ignore_ascii_case(expected), "SHA-256 checksum mismatch");
+    Ok(())
+}
+
 /// The launchd/installer bundle identifier (matches the installers).
 #[cfg(target_os = "macos")]
 const APP_ID: &str = "org.openv360.agent";
@@ -115,24 +137,65 @@ async fn download_verified(
     expected: Option<&str>,
     dest: &std::path::Path,
 ) -> anyhow::Result<()> {
-    use sha2::{Digest, Sha256};
     let bytes = client.download(url).await?;
-    if let Some(want) = expected {
-        let got = hex::encode(Sha256::digest(&bytes));
-        if !got.eq_ignore_ascii_case(want.trim()) {
-            anyhow::bail!("sha256 mismatch for {url}: expected {want}, got {got}");
-        }
+    #[cfg(windows)]
+    let sidecar = if expected.is_none() {
+        Some(String::from_utf8(client.download(&format!("{url}.sha256")).await?)?)
+    } else {
+        None
+    };
+    #[cfg(not(windows))]
+    let sidecar: Option<String> = None;
+    let want = select_checksum(expected, sidecar.as_deref(), cfg!(windows))?;
+    if let Some(want) = want {
+        verify_sha256(&bytes, &want).map_err(|_| anyhow::anyhow!("sha256 mismatch for {url}"))?;
         log::info!("verified sha256 of downloaded artifact");
     }
     std::fs::write(dest, &bytes)?;
     Ok(())
 }
 
+#[cfg(test)]
+mod checksum_tests {
+    use super::{select_checksum, verify_sha256};
+    use sha2::{Digest, Sha256};
+
+    #[test]
+    fn checksum_selection_requires_valid_metadata_when_required() {
+        let hash = "a".repeat(64);
+        assert_eq!(select_checksum(None, Some(&hash), true).unwrap(), Some(hash.clone()));
+        assert_eq!(select_checksum(Some(&hash), None, true).unwrap(), Some(hash));
+        assert!(select_checksum(None, None, true).is_err());
+        assert!(select_checksum(None, Some("bad"), true).is_err());
+    }
+
+    #[test]
+    fn checksum_comparison_rejects_modified_artifacts() {
+        let bytes = b"test installer bytes";
+        let hash = hex::encode(Sha256::digest(bytes));
+        assert!(verify_sha256(bytes, &hash).is_ok());
+        assert!(verify_sha256(b"modified installer bytes", &hash).is_err());
+    }
+}
+
 /// A unique, empty temp directory for this update attempt.
 fn temp_dir() -> anyhow::Result<std::path::PathBuf> {
     let dir = std::env::temp_dir().join(format!("openv360-update-{}", uuid::Uuid::new_v4()));
-    std::fs::create_dir_all(&dir)?;
+    // Fail if this unpredictable path already exists rather than reusing it.
+    std::fs::create_dir(&dir)?;
     Ok(dir)
+}
+
+#[cfg(any(windows, test))]
+fn windows_update_command(dir: &std::path::Path) -> String {
+    // cmd runs the installer synchronously. The directory is removed only after
+    // NSIS exits, so the running installer never loses its executable. Use the
+    // generated directory name relative to its parent to avoid interpolating an
+    // arbitrary TEMP path into cmd.exe syntax.
+    let dir_name = dir.file_name().expect("update temp directory has a name").to_string_lossy();
+    format!(
+        "timeout /t 5 >nul & \"{dir_name}\\openv360-setup.exe\" /S & rmdir /s /q \"{dir_name}\""
+    )
 }
 
 #[cfg(unix)]
@@ -231,14 +294,21 @@ async fn apply(
 ) -> anyhow::Result<()> {
     let dir = temp_dir()?;
     let setup = dir.join("openv360-setup.exe");
-    download_verified(client, url, rel.sha256.as_deref(), &setup).await?;
+    if let Err(err) = download_verified(client, url, rel.sha256.as_deref(), &setup).await {
+        let _ = std::fs::remove_dir_all(&dir);
+        return Err(err);
+    }
     // Wait a few seconds so this process has exited (NSIS can't replace a running
     // exe), then run the installer silently and detached.
-    let cmd = format!(
-        "timeout /t 5 >nul & \"{}\" /S",
-        setup.to_string_lossy()
-    );
-    Command::new("cmd").args(["/C", &cmd]).spawn()?;
+    let cmd = windows_update_command(&dir);
+    let Some(temp_parent) = dir.parent() else {
+        let _ = std::fs::remove_dir_all(&dir);
+        anyhow::bail!("update temp directory has no parent");
+    };
+    if let Err(err) = Command::new("cmd").current_dir(temp_parent).args(["/C", &cmd]).spawn() {
+        let _ = std::fs::remove_dir_all(&dir);
+        return Err(err.into());
+    }
     log::info!("launched Windows installer (/S) to update");
     Ok(())
 }
@@ -273,5 +343,15 @@ mod tests {
         let b = parse_version("0.2.0").unwrap();
         assert!(b > a);
         assert!(parse_version("0.1.0").unwrap() <= parse_version("0.1.0").unwrap());
+    }
+
+    #[test]
+    fn windows_update_waits_for_installer_before_removing_temp_directory() {
+        let dir = std::path::Path::new(r"C:\Temp\openv360-update-test");
+        let command = windows_update_command(dir);
+        let installer = command.find("openv360-update-test\\openv360-setup.exe\" /S").unwrap();
+        let cleanup = command.find("rmdir /s /q").unwrap();
+        assert!(installer < cleanup);
+        assert!(command.contains(r#""openv360-update-test""#));
     }
 }
