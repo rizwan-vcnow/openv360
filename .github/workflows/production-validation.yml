@@ -1,0 +1,103 @@
+name: production validation
+
+on:
+  push:
+    branches: [openv360-production-validation]
+  workflow_dispatch: {}
+
+permissions:
+  contents: read
+
+jobs:
+  windows-runtime-validation:
+    name: Windows agent and installer validation
+    runs-on: windows-2022
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      - name: Prepare result directory
+        shell: pwsh
+        run: New-Item -ItemType Directory -Force validation-artifacts/windows | Out-Null
+
+      - name: Setup Node
+        uses: actions/setup-node@v7
+        with:
+          node-version: 26
+          cache: npm
+          cache-dependency-path: agent/package-lock.json
+
+      - name: Install agent frontend dependencies
+        working-directory: agent
+        run: npm ci
+
+      - name: Install Rust stable
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Run Windows Rust tests
+        shell: pwsh
+        run: |
+          cargo test --manifest-path agent/src-tauri/Cargo.toml *>&1 | Tee-Object validation-artifacts/windows/cargo-test.log
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Build the Windows NSIS installer
+        working-directory: agent
+        shell: pwsh
+        run: |
+          npm run tauri -- build --bundles nsis *>&1 | Tee-Object ../validation-artifacts/windows/build.log
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Validate checksums, install, startup, and updater cleanup
+        shell: pwsh
+        run: |
+          $installer = Get-ChildItem agent/src-tauri/target/release/bundle/nsis -Filter '*-setup.exe' | Select-Object -First 1
+          if (-not $installer) { throw 'Tauri did not produce a Windows NSIS installer' }
+          Copy-Item $installer.FullName validation-artifacts/windows/
+          .github/scripts/validate-windows-installer.ps1 `
+            -InstallerScript installer/install.ps1 `
+            -BuiltInstaller $installer.FullName `
+            -ResultsDirectory validation-artifacts/windows
+
+      - name: Upload Windows logs and results
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: windows-runtime-validation
+          path: |
+            validation-artifacts/windows/
+            agent/src-tauri/target/release/bundle/nsis/*-setup.exe
+          if-no-files-found: warn
+          retention-days: 14
+
+  backup-restore-validation:
+    name: Ubuntu encrypted backup and restore validation
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      - name: Prepare result directory
+        run: mkdir -p "$RUNNER_TEMP/openv360-backup-results"
+
+      - name: Install age on disposable runner
+        run: |
+          sudo apt-get update
+          sudo apt-get install --yes age
+          docker compose version
+
+      - name: Create encrypted backup and restore into isolated Compose project
+        shell: bash
+        run: |
+          set +e
+          bash .github/scripts/validate-backup-restore.sh 2>&1 | tee "$RUNNER_TEMP/openv360-backup-results/backup-restore.log"
+          result=${PIPESTATUS[0]}
+          exit "$result"
+
+      - name: Upload backup and restore test results
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: ubuntu-backup-restore-validation
+          path: ${{ runner.temp }}/openv360-backup-results/
+          if-no-files-found: warn
+          retention-days: 14
