@@ -28,7 +28,7 @@ pub struct Settings {
 impl Default for Settings {
     fn default() -> Self {
         Self {
-            screenshots_enabled: true,
+            screenshots_enabled: false,
             screenshot_interval_sec: 600,
             screenshot_blur: true,
             idle_threshold_sec: 600,
@@ -211,9 +211,9 @@ mod tests {
     }
 
     #[test]
-    fn privacy_defaults_are_enabled_for_new_agents() {
+    fn privacy_defaults_disable_automatic_screenshots_for_new_agents() {
         let settings = Settings::default();
-        assert!(settings.screenshots_enabled);
+        assert!(!settings.screenshots_enabled);
         assert!(settings.screenshot_blur);
         assert_eq!(settings.screenshot_interval_sec, 600);
         assert_eq!(settings.idle_threshold_sec, 600);
