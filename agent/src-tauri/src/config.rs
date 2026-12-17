@@ -31,7 +31,7 @@ impl Default for Settings {
             screenshots_enabled: true,
             screenshot_interval_sec: 600,
             screenshot_blur: true,
-            idle_threshold_sec: 300,
+            idle_threshold_sec: 600,
             screenshot_idle_stop_sec: default_idle_stop(),
             track_window_titles: true,
             agent_auto_update: None,
@@ -216,6 +216,7 @@ mod tests {
         assert!(settings.screenshots_enabled);
         assert!(settings.screenshot_blur);
         assert_eq!(settings.screenshot_interval_sec, 600);
+        assert_eq!(settings.idle_threshold_sec, 600);
         assert_eq!(settings.screenshot_idle_stop_sec, 600);
         assert!(settings.track_window_titles);
     }
