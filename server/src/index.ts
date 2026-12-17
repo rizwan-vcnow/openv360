@@ -5,6 +5,8 @@ import { startReportScheduler } from "./reports.js";
 import { buildApp } from "./app.js";
 import { loadConfig } from "./config.js";
 import { createPool, migrate } from "./db.js";
+import { applyFirstInstallDefaults } from "./production-defaults.js";
+import { requireRetentionDecision } from "./retention-policy.js";
 import { createFirstAdmin } from "./routes/admin.js";
 
 const config = loadConfig();
@@ -26,6 +28,8 @@ async function connectWithRetry(attempts = 30) {
 await connectWithRetry();
 const applied = await migrate(db, config.migrationsDir);
 if (applied.length) console.log(`applied migrations: ${applied.join(", ")}`);
+await applyFirstInstallDefaults(db);
+await requireRetentionDecision(db);
 await fs.mkdir(config.dataDir, { recursive: true });
 
 // Optional unattended bootstrap of the first admin from env (never overwrites an existing admin).

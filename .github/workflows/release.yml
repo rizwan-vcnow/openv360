@@ -133,6 +133,9 @@ jobs:
           copy 'openv360_*_amd64.AppImage'      openv360-agent_x86_64.AppImage
           copy 'openv360_*universal.app.tar.gz' openv360-agent_macos-universal.app.tar.gz
           copy 'openv360_*_x64-setup.exe'       openv360-agent_x64-setup.exe
+          windows_setup=out/openv360-agent_x64-setup.exe
+          test -s "$windows_setup" || { echo "Windows installer was not built" >&2; exit 1; }
+          sha256sum "$windows_setup" | awk '{print $1}' > "$windows_setup.sha256"
           if ls out/* >/dev/null 2>&1; then
             gh release upload "$TAG" out/* --clobber --repo "$GITHUB_REPOSITORY"
             echo "mirrored:"; ls -1 out/

@@ -8,7 +8,7 @@ services:
     environment:
       POSTGRES_USER: worklens
       POSTGRES_DB: worklens
-      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-worklens}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}
     volumes:
       - db-data:/var/lib/postgresql/data
     healthcheck:
@@ -30,11 +30,11 @@ services:
     environment:
       # Password is passed separately so special characters never need URL-encoding.
       DATABASE_URL: postgres://worklens@db:5432/worklens
-      PGPASSWORD: ${POSTGRES_PASSWORD:-worklens}
+      PGPASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}
       DATA_DIR: /data
       PORT: "8080"
     ports:
-      - "${SERVER_BIND:-0.0.0.0}:8080:8080"
+      - "${SERVER_BIND:-127.0.0.1}:8080:8080"
     volumes:
       - server-data:/data
 

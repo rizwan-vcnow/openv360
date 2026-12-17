@@ -99,6 +99,7 @@ export async function updateSettings(db: Db, patch: Partial<Settings>): Promise<
       sets.push(`${col} = $${vals.length}`);
     }
   }
+  if (patch.retentionDays !== undefined) sets.push("retention_policy_decided = true");
   if (sets.length) await db.query(`UPDATE settings SET ${sets.join(", ")} WHERE id = 1`, vals);
   return getSettings(db);
 }

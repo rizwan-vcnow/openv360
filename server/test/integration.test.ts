@@ -3,7 +3,7 @@ import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import type { FastifyInstance } from "fastify";
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { buildApp } from "../src/app.js";
 import { loadConfig } from "../src/config.js";
 import { createPool, migrate, type Db } from "../src/db.js";
@@ -60,6 +60,17 @@ describe.skipIf(!DATABASE_URL)("integration (postgres)", () => {
     await app?.close();
     await db?.end();
     if (dataDir) await fs.rm(dataDir, { recursive: true, force: true });
+  });
+
+  it("reports healthy only while PostgreSQL accepts queries", async () => {
+    const healthy = await app.inject("/api/health");
+    expect(healthy.statusCode).toBe(200);
+    expect(healthy.json()).toMatchObject({ ok: true, database: true });
+
+    const query = vi.spyOn(db, "query").mockRejectedValueOnce(new Error("database unavailable"));
+    const unavailable = await app.inject("/api/health");
+    expect(unavailable.statusCode).toBe(500);
+    query.mockRestore();
   });
 
   it("runs first-time setup once", async () => {
