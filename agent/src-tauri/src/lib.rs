@@ -2,10 +2,10 @@
 //!
 //! Background loops:
 //!   * tracker    — every 5 s samples the foreground app + idle time into segments
-//!   * screenshot — captures the screen at the configured (randomised) interval
+//!   * screenshot — captures once only when an authenticated admin request arrives
 //!   * sync       — uploads the local queue and refreshes server settings
 //!
-//! Tracking only runs while the user is clocked in, and is always visible in the tray.
+//! Attendance is automatic for enrolled devices; capture requests are visible to employees.
 
 mod api;
 mod uninstall;
@@ -208,7 +208,7 @@ impl Agent {
         }
     }
 
-    /// Whether activity and screenshots should be recorded right now.
+    /// Whether activity and an explicitly requested screenshot may be recorded right now.
     fn tracking_active(&self) -> bool {
         if !self.config.lock().unwrap().is_enrolled() {
             return false;
@@ -534,7 +534,7 @@ fn spawn_loops(app: AppHandle) {
                 title: config::recorded_window_title(win.title, titles),
                 meeting,
             };
-            // Publish the current idle for the screenshot loop. A live meeting
+            // Publish the current idle state. A live meeting
             // counts as active (idle 0) so we still capture while the user is on a
             // call and only listening.
             let done = agent.builder.lock().unwrap().push(&sample, idle_threshold_ms);
