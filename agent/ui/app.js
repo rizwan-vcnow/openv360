@@ -106,6 +106,7 @@ function render(s) {
   const notes = [...(s.diagnostics || [])];
   if (s.pausedByAdmin) notes.unshift("Your administrator has paused tracking for this device.");
   show($("diagnostics"), notes.join("\n\n"));
+  show($("screenshot-notice"), s.screenshotNotice);
   show($("home-error"), s.lastError);
 }
 
