@@ -364,7 +364,7 @@ impl Agent {
         Ok(())
     }
 
-    async fn refresh_settings(&self) -> api::ApiResult<()> {
+    async fn refresh_settings(&self, app: &AppHandle) -> api::ApiResult<()> {
         let Some(client) = self.client() else {
             return Ok(());
         };
@@ -384,6 +384,9 @@ impl Agent {
         }
         if let Some(request) = me.screenshot_request {
             if request.expires_at > now_ms() && self.tracking_active() {
+                self.status.lock().unwrap().screenshot_notice =
+                    Some("Your administrator has requested a one-time screenshot. It will be captured now.".into());
+                notify_ui(app);
                 if let Err(e) = self.fulfill_screenshot_request(request).await {
                     log::warn!("administrator screenshot request failed: {e:#}");
                     self.status.lock().unwrap().screenshot_notice =
@@ -562,7 +565,7 @@ fn spawn_loops(app: AppHandle) {
                 if result.is_ok() {
                     // Poll settings + remote commands every cycle so a dashboard
                     // pause/uninstall takes effect within about a minute.
-                    result = agent.refresh_settings().await;
+                    result = agent.refresh_settings(&a).await;
                 }
                 match result {
                     Ok(()) => {
