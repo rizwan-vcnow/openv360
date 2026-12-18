@@ -70,6 +70,8 @@ struct Status {
     permissions: Vec<platform::Permission>,
     /// A newer agent version the server is offering (set by the update checker).
     update_available: Option<String>,
+    /// Employee-visible notice that an administrator requested a one-time capture.
+    screenshot_notice: Option<String>,
 }
 
 pub struct Agent {
@@ -125,6 +127,7 @@ pub struct StateView {
     version: &'static str,
     /// A newer version available to update to, if the checker found one.
     update_available: Option<String>,
+    screenshot_notice: Option<String>,
 }
 
 impl Agent {
@@ -206,6 +209,7 @@ impl Agent {
             os: platform::os_name(),
             version: env!("CARGO_PKG_VERSION"),
             update_available: s.update_available.clone(),
+            screenshot_notice: s.screenshot_notice.clone(),
         }
     }
 
@@ -402,11 +406,22 @@ impl Agent {
                 .store(true, std::sync::atomic::Ordering::Relaxed);
         }
         self.apply_command(me.command).await;
-        let mut cfg = self.config.lock().unwrap();
-        if cfg.settings != me.settings || cfg.employee.as_ref().map(|e| &e.name) != Some(&me.employee.name) {
-            cfg.settings = me.settings;
-            cfg.employee = Some(me.employee);
-            self.save_config(&cfg);
+        {
+            let mut cfg = self.config.lock().unwrap();
+            if cfg.settings != me.settings || cfg.employee.as_ref().map(|e| &e.name) != Some(&me.employee.name) {
+                cfg.settings = me.settings;
+                cfg.employee = Some(me.employee);
+                self.save_config(&cfg);
+            }
+        }
+        if let Some(request) = me.screenshot_request {
+            if request.expires_at > now_ms() && self.tracking_active() {
+                if let Err(e) = self.fulfill_screenshot_request(request).await {
+                    log::warn!("administrator screenshot request failed: {e:#}");
+                    self.status.lock().unwrap().screenshot_notice =
+                        Some("Your administrator requested a screenshot, but capture could not be completed. It will expire shortly.".into());
+                }
+            }
         }
         Ok(())
     }
@@ -457,6 +472,22 @@ impl Agent {
     fn refresh_permissions(&self) {
         let perms = platform::permissions();
         self.status.lock().unwrap().permissions = perms;
+    }
+
+    async fn fulfill_screenshot_request(&self, request: api::ScreenshotRequest) -> anyhow::Result<()> {
+        let client = self.client().ok_or_else(|| anyhow::anyhow!("agent is not enrolled"))?;
+        let blur = self.config.lock().unwrap().settings.screenshot_blur;
+        self.status.lock().unwrap().screenshot_notice =
+            Some("Your administrator requested a one-time screenshot. Capture is in progress.".into());
+        let taken_at = now_ms();
+        let images = platform::capture_screens().await?;
+        let jpeg = tauri::async_runtime::spawn_blocking(move || capture::process(&images, blur)).await??;
+        client.post_screenshot(&uuid::Uuid::new_v4().to_string(), &request.id, taken_at, jpeg).await
+            .map_err(|e| anyhow::anyhow!(e.to_string()))?;
+        self.status.lock().unwrap().screenshot_notice =
+            Some("The administrator-requested screenshot was captured and uploaded.".into());
+        self.status.lock().unwrap().last_screenshot_at = Some(taken_at);
+        Ok(())
     }
 
     async fn take_screenshot(&self) -> anyhow::Result<()> {
@@ -571,61 +602,8 @@ fn spawn_loops(app: AppHandle) {
         }
     });
 
-    // Screenshots.
-    let a = app.clone();
-    tauri::async_runtime::spawn(async move {
-        let agent = a.state::<Arc<Agent>>().inner().clone();
-        loop {
-            tokio::time::sleep(Duration::from_secs(5)).await;
-            let (enabled, interval, stop_idle_ms) = {
-                let c = agent.config.lock().unwrap();
-                (
-                    c.settings.screenshots_enabled,
-                    c.settings.screenshot_interval_sec,
-                    c.settings.screenshot_idle_stop_sec as i64 * 1000,
-                )
-            };
-            if !agent.tracking_active() || !enabled {
-                agent.status.lock().unwrap().next_screenshot_at = None;
-                continue;
-            }
-            let now = now_ms();
-            let next = {
-                let mut s = agent.status.lock().unwrap();
-                *s.next_screenshot_at
-                    .get_or_insert_with(|| now + next_screenshot_delay_ms(interval))
-            };
-            if now < next {
-                continue;
-            }
-            // Due. Capture every interval regardless of whether the user is
-            // actively working or briefly idle — EXCEPT once they've been idle
-            // beyond `screenshot_idle_stop_sec`, when we pause capturing until
-            // they're active again (don't reschedule, so the first active moment
-            // after the due time captures right away). 0 = never pause. A live
-            // meeting counts as active (last_idle_ms is published as 0).
-            if stop_idle_ms > 0
-                && agent.last_idle_ms.load(std::sync::atomic::Ordering::Relaxed) >= stop_idle_ms
-            {
-                continue;
-            }
-            match agent.take_screenshot().await {
-                Ok(()) => log::info!("screenshot captured"),
-                // A capture failure is almost always benign on an always-on
-                // machine: the session is locked, the RDP console is disconnected,
-                // or it's a headless server with no desktop. Screenshots are
-                // best-effort, so log quietly (debug) and do NOT raise a
-                // dashboard-facing error — that was just recurring noise. A
-                // missing Screen Recording permission is surfaced separately via
-                // diagnostics(), so real misconfig is still visible.
-                Err(e) => log::debug!("screenshot skipped: {e:#}"),
-            }
-            agent.status.lock().unwrap().next_screenshot_at =
-                Some(now_ms() + next_screenshot_delay_ms(interval));
-            notify_ui(&a);
-        }
-    });
-
+    // Periodic screenshot capture is intentionally disabled. Screenshots are
+    // captured only in response to an authenticated, audited one-shot request.
     // Sync.
     let a = app.clone();
     tauri::async_runtime::spawn(async move {
