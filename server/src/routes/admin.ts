@@ -635,7 +635,8 @@ export async function adminRoutes(app: FastifyInstance, { db, config }: { db: Db
         screenshot_id: string | null;
       }>(
         `SELECT sr.id, sr.employee_id, e.name AS employee_name, sr.device_id, d.hostname,
-                sr.admin_name, sr.status, sr.created_at, sr.expires_at, sr.completed_at, sr.screenshot_id
+                sr.admin_name, sr.status, sr.created_at::float8 AS created_at,
+                sr.expires_at::float8 AS expires_at, sr.completed_at::float8 AS completed_at, sr.screenshot_id
          FROM screenshot_requests sr
          JOIN employees e ON e.id = sr.employee_id
          JOIN devices d ON d.id = sr.device_id
