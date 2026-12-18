@@ -163,9 +163,13 @@ describe.skipIf(!DATABASE_URL)("integration (postgres)", () => {
     const request = await app.inject({ method: "POST", url: `/api/devices/${deviceId}/screenshot-request`, headers: auth(admin) });
     expect(request.statusCode).toBe(200);
     const requestId = request.json().requestId as string;
+    const agentPoll = await app.inject({ url: "/api/agent/me", headers: auth(device) });
+    expect(agentPoll.json().screenshotRequest).toMatchObject({ id: requestId });
     const mp = multipart({ id: shotId, requestId, takenAt: String(m(550)) }, { name: "s.png", data: PNG, type: "image/png" });
     const up = await app.inject({ method: "POST", url: "/api/agent/screenshots", headers: { ...auth(device), ...mp.headers }, payload: mp.payload });
     expect(up.statusCode).toBe(200);
+    const history = await app.inject({ url: "/api/screenshot-requests", headers: auth(admin) });
+    expect(history.json().requests[0]).toMatchObject({ id: requestId, status: "completed", screenshotId: shotId });
     const up2 = await app.inject({ method: "POST", url: "/api/agent/screenshots", headers: { ...auth(device), ...mp.headers }, payload: mp.payload });
     expect(up2.json()).toEqual({ accepted: 1 });
     const notImg = multipart({ id: crypto.randomUUID(), requestId, takenAt: String(m(550)) }, { name: "x.png", data: Buffer.from("hello"), type: "image/png" });
