@@ -116,7 +116,7 @@ export async function agentRoutes(app: FastifyInstance, { db, config }: { db: Db
         [d.deviceId, now],
       );
       const { rows: screenshotRequests } = await db.query<{ id: string; expires_at: number }>(
-        "SELECT id, expires_at FROM screenshot_requests WHERE device_id = $1 AND status = 'pending' AND expires_at > $2 ORDER BY created_at LIMIT 1",
+        "SELECT id, expires_at::float8 AS expires_at FROM screenshot_requests WHERE device_id = $1 AND status = 'pending' AND expires_at > $2 ORDER BY created_at LIMIT 1",
         [d.deviceId, now],
       );
       // One-shot delivery: clear the flag so the agent updates once, not every poll.
