@@ -493,7 +493,13 @@ fn notify_ui(app: &AppHandle) {
     let view = agent.view();
     if let Some(items) = agent.tray_items.lock().unwrap().as_ref() {
         let mins = view.today_active_ms / 60_000;
-        let status = if !view.enrolled {
+        let status = if let Some(notice) = view.screenshot_notice.as_deref() {
+            if notice.contains("in progress") || notice.contains("requested") {
+                "Screenshot requested by administrator".to_string()
+            } else {
+                notice.to_string()
+            }
+        } else if !view.enrolled {
             "Not set up".to_string()
         } else if view.clocked_in {
             format!("Tracking · {}h {:02}m today", mins / 60, mins % 60)
