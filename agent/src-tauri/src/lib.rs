@@ -497,10 +497,8 @@ fn notify_ui(app: &AppHandle) {
             format!("Paused · {}h {:02}m today", mins / 60, mins % 60)
         };
         let _ = items.status.set_text(status);
-        let _ = items
-            .toggle
-            .set_text(if view.clocked_in { "Clock out" } else { "Clock in" });
-        let _ = items.toggle.set_enabled(view.enrolled);
+        let _ = items.toggle.set_text("Attendance automatic");
+        let _ = items.toggle.set_enabled(false);
     }
     if let Some(tray) = app.tray_by_id("main") {
         let mut tip = if view.clocked_in { "openv360 — tracking".to_string() } else { "openv360 — not tracking".to_string() };
