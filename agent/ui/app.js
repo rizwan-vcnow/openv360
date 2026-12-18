@@ -88,7 +88,7 @@ function render(s) {
     ["Active and idle time", true],
     ["Which app is in use", true],
     ["Window titles", st.trackWindowTitles],
-    [`Screenshots about every ${Math.round(st.screenshotIntervalSec / 60)} min${st.screenshotBlur ? " (blurred)" : ""}`, st.screenshotsEnabled],
+    [`One-time screenshots requested by your administrator${st.screenshotBlur ? " (blurred)" : ""}`, true],
   ];
   $("recorded").replaceChildren(
     ...items.map(([text, on]) => {
