@@ -247,11 +247,11 @@ describe.skipIf(!DATABASE_URL)("integration (postgres)", () => {
   });
 
   it("updates settings and revokes devices", async () => {
-    const put = await app.inject({ method: "PUT", url: "/api/settings", headers: auth(admin), payload: { screenshotIntervalSec: 300, screenshotBlur: true, orgName: "  Acme Corp " } });
-    expect(put.json()).toMatchObject({ orgName: "Acme Corp", screenshotIntervalSec: 300, screenshotBlur: true, screenshotsEnabled: true });
+    const put = await app.inject({ method: "PUT", url: "/api/settings", headers: auth(admin), payload: { screenshotBlur: true, orgName: "  Acme Corp " } });
+    expect(put.json()).toMatchObject({ orgName: "Acme Corp", screenshotBlur: true, screenshotsEnabled: false });
     expect((await app.inject({ method: "PUT", url: "/api/settings", headers: auth(admin), payload: { orgName: "   " } })).statusCode).toBe(400);
-    expect((await app.inject({ method: "PUT", url: "/api/settings", headers: auth(admin), payload: { screenshotIntervalSec: 5 } })).statusCode).toBe(400);
-    expect((await app.inject({ url: "/api/agent/settings", headers: auth(device) })).json().screenshotIntervalSec).toBe(300);
+    expect((await app.inject({ method: "PUT", url: "/api/settings", headers: auth(admin), payload: { screenshotsEnabled: true } })).statusCode).toBe(400);
+    expect((await app.inject({ url: "/api/agent/settings", headers: auth(device) })).json().screenshotsEnabled).toBe(false);
 
     const emps = (await app.inject({ url: "/api/employees", headers: auth(admin) })).json().employees;
     expect(emps[0].devices).toHaveLength(1);
