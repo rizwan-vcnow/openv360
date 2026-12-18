@@ -211,31 +211,22 @@ impl Agent {
 
     /// Whether activity and screenshots should be recorded right now.
     fn tracking_active(&self) -> bool {
-        if !self.clocked_in() {
+        if !self.config.lock().unwrap().is_enrolled() {
             return false;
         }
         let s = self.status.lock().unwrap();
         !s.paused_by_admin && !s.permissions.iter().any(|p| p.required && !p.granted)
     }
 
+    // Attendance is automatic: an enrolled device records activity without a
+    // manual clock-in/out action. Device connectivity is reported separately.
     fn clocked_in(&self) -> bool {
-        let c = self.config.lock().unwrap();
-        c.clocked_in && c.is_enrolled()
+        self.config.lock().unwrap().is_enrolled()
     }
 
-    fn set_clocked_in(&self, on: bool) {
-        let mut cfg = self.config.lock().unwrap();
-        if !cfg.is_enrolled() || cfg.clocked_in == on {
-            return;
-        }
-        cfg.clocked_in = on;
-        self.save_config(&cfg);
-        drop(cfg);
-        self.record_session(if on { "clock_in" } else { "clock_out" });
-        if !on {
-            self.flush_segment();
-            self.status.lock().unwrap().next_screenshot_at = None;
-        }
+    fn set_clocked_in(&self, _on: bool) {
+        // Kept as a compatibility command for older UI builds. It deliberately
+        // cannot stop automatic attendance or create manual clock events.
         self.wake_sync.notify_one();
     }
 
