@@ -289,3 +289,8 @@ if ($validationFailures.Count -gt 0) { throw ($validationFailures -join [Environ
   } | ConvertTo-Json -Depth 8 | Set-Content -LiteralPath (Join-Path $ResultsDirectory "windows-validation.json")
   Stop-Transcript | Out-Null
 }
+# Child checksum scenarios intentionally exit 1 when rejecting invalid artifacts.
+# Return an explicit success code from the parent only after all assertions and
+# transcript/artifact finalization have completed without throwing.
+if ($validationFailures.Count -eq 0) { exit 0 }
+exit 1
