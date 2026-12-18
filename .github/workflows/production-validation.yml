@@ -2,7 +2,7 @@ name: production validation
 
 on:
   push:
-    branches: [openv360-production-validation]
+    branches: [openv360-production-validation, feature/v0.2-attendance-heartbeat]
   workflow_dispatch: {}
 
 permissions:
