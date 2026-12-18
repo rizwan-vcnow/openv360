@@ -13,7 +13,7 @@ const OS_TABS: { key: Os; label: string }[] = [
   { key: "macos", label: "macOS" },
   { key: "windows", label: "Windows" },
 ];
-const ONLINE_MS = 3 * 60 * 1000;
+const ONLINE_MS = 30 * 60 * 1000;
 
 function installCommand(os: Os, origin: string, code: string): string {
   return os === "windows"
@@ -94,7 +94,7 @@ export function AgentsPage() {
     for (const e of list ?? []) for (const d of e.devices) rows.push({ device: d, person: e });
     return rows.sort((a, b) => (b.device.lastSeenAt ?? 0) - (a.device.lastSeenAt ?? 0));
   }, [list]);
-  const onlineCount = devices.filter((r) => r.device.lastSeenAt && Date.now() - r.device.lastSeenAt < ONLINE_MS).length;
+  const onlineCount = devices.filter((r) => r.device.online).length;
 
   return (
     <div className="page">
@@ -182,7 +182,7 @@ export function AgentsPage() {
               </thead>
               <tbody>
                 {devices.map(({ device: d, person }) => {
-                  const online = d.lastSeenAt && Date.now() - d.lastSeenAt < ONLINE_MS;
+                  const online = d.online;
                   return (
                     <tr key={d.id}>
                       <td className="app">{d.hostname || "unknown"}{online && <span className="dot-online" title="Online now" />}</td>
