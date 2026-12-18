@@ -214,7 +214,8 @@ Write-Host "PASS startup configuration (visible task registered; service-mode la
 # Validate the updater implementation from its Rust source and its Windows unit
 # test. The Rust test executes against the exact windows_update_command() builder;
 # this avoids a second, independently hard-coded cmd.exe implementation in CI.
-$updateSourcePath = Join-Path (Split-Path $PSScriptRoot -Parent) "agent/src-tauri/src/update.rs"
+$repoRoot = Split-Path (Split-Path $PSScriptRoot -Parent) -Parent
+$updateSourcePath = Join-Path $repoRoot "agent/src-tauri/src/update.rs"
 $updateSource = Get-Content -LiteralPath $updateSourcePath -Raw
 $requiredUpdaterPatterns = @(
   'fn windows_update_command',
@@ -242,7 +243,7 @@ Write-Host "PASS updater command contract (exact Rust command builder is covered
 # Check the real uninstall entry points remain transparent and remove recovery
 # before local files. Runtime process teardown is validated on an interactive
 # pilot because GitHub-hosted runners cannot reproduce a user's logon session.
-$uninstallScriptPath = Join-Path (Split-Path $PSScriptRoot -Parent) "installer/uninstall.ps1"
+$uninstallScriptPath = Join-Path $repoRoot "installer/uninstall.ps1"
 $uninstallScript = Get-Content -LiteralPath $uninstallScriptPath -Raw
 foreach ($pattern in @('schtasks', '/Delete', 'openv360', 'Stop-Process', 'uninstall.exe')) {
   if ($uninstallScript -notmatch [regex]::Escape($pattern)) {
