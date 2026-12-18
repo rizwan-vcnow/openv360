@@ -41,6 +41,8 @@ export function AgentsPage() {
   const [expiresAt, setExpiresAt] = useState<number | null>(null);
   const [busy, setBusy] = useState(false);
   const [adding, setAdding] = useState(false);
+  const [screenshotBusy, setScreenshotBusy] = useState<string | null>(null);
+  const [screenshotMessage, setScreenshotMessage] = useState<string | null>(null);
 
   const origin = window.location.origin;
 
@@ -75,6 +77,23 @@ export function AgentsPage() {
     }
   }
 
+  async function requestScreenshot(device: Device, employeeName: string) {
+    if (!window.confirm(`Request one screenshot from ${employeeName} on ${device.hostname}? The employee will be notified. The request expires after two minutes.`)) return;
+    setScreenshotBusy(device.id);
+    setScreenshotMessage(null);
+    try {
+      const result = await api<{ requestId: string; status: string; expiresAt: number }>(
+        `/api/devices/${device.id}/screenshot-request`,
+        { method: "POST" },
+      );
+      setScreenshotMessage(`Screenshot request sent to ${employeeName}. The request expires at ${new Date(result.expiresAt).toLocaleTimeString()}.`);
+    } catch (e) {
+      setError((e as Error).message);
+    } finally {
+      setScreenshotBusy(null);
+    }
+  }
+
   async function addPerson(name: string, email: string, team: string) {
     const body: Record<string, string> = { name };
     if (email) body.email = email;
@@ -104,6 +123,7 @@ export function AgentsPage() {
         </div>
       </header>
       {error && <div className="error" role="alert">{error}</div>}
+      {screenshotMessage && <div className="notice" role="status">{screenshotMessage}</div>}
 
       <section className="card">
         <h2 className="card-title">Add an agent</h2>
@@ -189,7 +209,10 @@ export function AgentsPage() {
                       <td><OsBadge d={d} /> <span className="muted small">{d.osVersion}</span></td>
                       <td className="mono small muted">{d.agentVersion}</td>
                       <td className="small muted">{relative(d.lastSeenAt)}</td>
-                      <td className="row-actions"><DeviceMenu device={d} onChanged={load} onError={setError} /></td>
+                      <td className="row-actions">
+                        {online && <button className="btn btn-small" disabled={screenshotBusy === d.id} onClick={() => requestScreenshot(d, person.name)}>{screenshotBusy === d.id ? "Requesting…" : "Request screenshot"}</button>}
+                        <DeviceMenu device={d} onChanged={load} onError={setError} />
+                      </td>
                     </tr>
                   );
                 })}
