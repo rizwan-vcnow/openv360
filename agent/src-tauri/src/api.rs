@@ -70,6 +70,16 @@ pub struct MeResponse {
     /// One-shot "update now" the admin sent from the dashboard.
     #[serde(default)]
     pub update_requested: bool,
+    /// One pending administrator-requested screenshot, if any.
+    #[serde(default)]
+    pub screenshot_request: Option<ScreenshotRequest>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ScreenshotRequest {
+    pub id: String,
+    pub expires_at: i64,
 }
 
 /// The latest published agent release for this device's os/arch, as reported by
@@ -240,12 +250,13 @@ impl Client {
         Ok(())
     }
 
-    pub async fn post_screenshot(&self, id: &str, taken_at: i64, jpeg: Vec<u8>) -> ApiResult<()> {
+    pub async fn post_screenshot(&self, id: &str, request_id: &str, taken_at: i64, jpeg: Vec<u8>) -> ApiResult<()> {
         let part = reqwest::multipart::Part::bytes(jpeg)
             .file_name(format!("{id}.jpg"))
             .mime_str("image/jpeg")?;
         let form = reqwest::multipart::Form::new()
             .text("id", id.to_string())
+            .text("requestId", request_id.to_string())
             .text("takenAt", taken_at.to_string())
             .part("file", part);
         let r = self

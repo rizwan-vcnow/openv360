@@ -21,13 +21,6 @@ pub struct SessionEvent {
     pub at: i64,
 }
 
-#[derive(Debug, Clone)]
-pub struct QueuedScreenshot {
-    pub id: String,
-    pub taken_at: i64,
-    pub path: String,
-}
-
 pub struct Store {
     conn: Connection,
 }
@@ -80,14 +73,6 @@ impl Store {
         Ok(())
     }
 
-    pub fn insert_screenshot(&self, s: &QueuedScreenshot) -> anyhow::Result<()> {
-        self.conn.execute(
-            "INSERT OR IGNORE INTO screenshots (id,taken_at,path) VALUES (?1,?2,?3)",
-            params![s.id, s.taken_at, s.path],
-        )?;
-        Ok(())
-    }
-
     pub fn pending_segments(&self, limit: usize) -> anyhow::Result<Vec<Segment>> {
         let mut st = self.conn.prepare(
             "SELECT id,start,end,idle,app,title FROM segments WHERE uploaded=0 ORDER BY start LIMIT ?1",
@@ -114,20 +99,6 @@ impl Store {
                 id: r.get(0)?,
                 kind: r.get(1)?,
                 at: r.get(2)?,
-            })
-        })?;
-        Ok(rows.collect::<Result<_, _>>()?)
-    }
-
-    pub fn pending_screenshots(&self, limit: usize) -> anyhow::Result<Vec<QueuedScreenshot>> {
-        let mut st = self.conn.prepare(
-            "SELECT id,taken_at,path FROM screenshots WHERE uploaded=0 ORDER BY taken_at LIMIT ?1",
-        )?;
-        let rows = st.query_map([limit as i64], |r| {
-            Ok(QueuedScreenshot {
-                id: r.get(0)?,
-                taken_at: r.get(1)?,
-                path: r.get(2)?,
             })
         })?;
         Ok(rows.collect::<Result<_, _>>()?)
@@ -184,7 +155,6 @@ impl Store {
 pub enum Table {
     Segments,
     Sessions,
-    Screenshots,
 }
 
 impl Table {
@@ -192,7 +162,6 @@ impl Table {
         match self {
             Table::Segments => "segments",
             Table::Sessions => "sessions",
-            Table::Screenshots => "screenshots",
         }
     }
 }

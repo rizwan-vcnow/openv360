@@ -2,10 +2,10 @@
 //!
 //! Background loops:
 //!   * tracker    — every 5 s samples the foreground app + idle time into segments
-//!   * screenshot — captures the screen at the configured (randomised) interval
+//!   * screenshot — captures once only when an authenticated admin request arrives
 //!   * sync       — uploads the local queue and refreshes server settings
 //!
-//! Tracking only runs while the user is clocked in, and is always visible in the tray.
+//! Attendance is automatic for enrolled devices; capture requests are visible to employees.
 
 mod api;
 mod uninstall;
@@ -22,7 +22,7 @@ use config::{Config, Paths, PendingEnrollment, Settings};
 use serde::Serialize;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
-use store::{QueuedScreenshot, SessionEvent, Store, Table};
+use store::{SessionEvent, Store, Table};
 use tauri::menu::{Menu, MenuItem, PredefinedMenuItem};
 use tauri::tray::TrayIconBuilder;
 use tauri::{AppHandle, Emitter, Manager, Wry};
@@ -70,6 +70,8 @@ struct Status {
     permissions: Vec<platform::Permission>,
     /// A newer agent version the server is offering (set by the update checker).
     update_available: Option<String>,
+    /// Employee-visible notice that an administrator requested a one-time capture.
+    screenshot_notice: Option<String>,
 }
 
 pub struct Agent {
@@ -88,10 +90,6 @@ pub struct Agent {
     /// Set when the admin sends a one-shot "update now" from the dashboard; the
     /// sync loop runs an update check on its next tick.
     update_requested: std::sync::atomic::AtomicBool,
-    /// Most recent OS idle time (ms), written by the tracker loop. The screenshot
-    /// loop reads it so it doesn't capture (and waste the interval on) a
-    /// locked/idle screen while the user is away.
-    last_idle_ms: std::sync::atomic::AtomicI64,
 }
 
 struct TrayItems {
@@ -125,6 +123,7 @@ pub struct StateView {
     version: &'static str,
     /// A newer version available to update to, if the checker found one.
     update_available: Option<String>,
+    screenshot_notice: Option<String>,
 }
 
 impl Agent {
@@ -142,7 +141,6 @@ impl Agent {
             tray_items: Mutex::new(None),
             sync_beat_ms: std::sync::atomic::AtomicI64::new(now_ms()),
             update_requested: std::sync::atomic::AtomicBool::new(false),
-            last_idle_ms: std::sync::atomic::AtomicI64::new(0),
         })
     }
 
@@ -206,36 +204,28 @@ impl Agent {
             os: platform::os_name(),
             version: env!("CARGO_PKG_VERSION"),
             update_available: s.update_available.clone(),
+            screenshot_notice: s.screenshot_notice.clone(),
         }
     }
 
-    /// Whether activity and screenshots should be recorded right now.
+    /// Whether activity and an explicitly requested screenshot may be recorded right now.
     fn tracking_active(&self) -> bool {
-        if !self.clocked_in() {
+        if !self.config.lock().unwrap().is_enrolled() {
             return false;
         }
         let s = self.status.lock().unwrap();
         !s.paused_by_admin && !s.permissions.iter().any(|p| p.required && !p.granted)
     }
 
+    // Attendance is automatic: an enrolled device records activity without a
+    // manual clock-in/out action. Device connectivity is reported separately.
     fn clocked_in(&self) -> bool {
-        let c = self.config.lock().unwrap();
-        c.clocked_in && c.is_enrolled()
+        self.config.lock().unwrap().is_enrolled()
     }
 
-    fn set_clocked_in(&self, on: bool) {
-        let mut cfg = self.config.lock().unwrap();
-        if !cfg.is_enrolled() || cfg.clocked_in == on {
-            return;
-        }
-        cfg.clocked_in = on;
-        self.save_config(&cfg);
-        drop(cfg);
-        self.record_session(if on { "clock_in" } else { "clock_out" });
-        if !on {
-            self.flush_segment();
-            self.status.lock().unwrap().next_screenshot_at = None;
-        }
+    fn set_clocked_in(&self, _on: bool) {
+        // Kept as a compatibility command for older UI builds. It deliberately
+        // cannot stop automatic attendance or create manual clock events.
         self.wake_sync.notify_one();
     }
 
@@ -367,41 +357,14 @@ impl Agent {
             self.beat();
         }
 
-        // One bounded pass per sync. A screenshot whose file is temporarily
-        // unreadable (common on Windows: AV / Search indexer briefly locks the
-        // fresh .jpg) is left queued for the next sync instead of being dropped —
-        // only a genuinely-missing file is discarded.
-        let shots = self.store.lock().unwrap().pending_screenshots(50)?;
-        for shot in shots {
-            match std::fs::read(&shot.path) {
-                Ok(bytes) => match client.post_screenshot(&shot.id, shot.taken_at, bytes).await {
-                    Ok(()) => {}
-                    Err(api::ApiError::Rejected(m)) => log::warn!("server rejected screenshot {} (dropping): {m}", shot.id),
-                    Err(e) => return Err(e), // transient / unauthorized — retry later
-                },
-                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-                    log::warn!("screenshot file gone, dropping: {e}");
-                }
-                Err(e) => {
-                    log::warn!("screenshot read failed (will retry): {e}");
-                    continue; // keep uploaded=0, don't delete — retry next sync
-                }
-            }
-            let _ = std::fs::remove_file(&shot.path);
-            self.store
-                .lock()
-                .unwrap()
-                .mark_uploaded(Table::Screenshots, &[shot.id])?;
-            self.beat(); // each uploaded screenshot is progress
-        }
-
+        // Screenshot captures are uploaded immediately with their one-shot request ID.
         let week_ago = now_ms() - 7 * 24 * 3600 * 1000;
         let _ = self.store.lock().unwrap().prune(week_ago.min(local_midnight_ms()));
         self.status.lock().unwrap().last_sync_at = Some(now_ms());
         Ok(())
     }
 
-    async fn refresh_settings(&self) -> api::ApiResult<()> {
+    async fn refresh_settings(&self, app: &AppHandle) -> api::ApiResult<()> {
         let Some(client) = self.client() else {
             return Ok(());
         };
@@ -411,11 +374,25 @@ impl Agent {
                 .store(true, std::sync::atomic::Ordering::Relaxed);
         }
         self.apply_command(me.command).await;
-        let mut cfg = self.config.lock().unwrap();
-        if cfg.settings != me.settings || cfg.employee.as_ref().map(|e| &e.name) != Some(&me.employee.name) {
-            cfg.settings = me.settings;
-            cfg.employee = Some(me.employee);
-            self.save_config(&cfg);
+        {
+            let mut cfg = self.config.lock().unwrap();
+            if cfg.settings != me.settings || cfg.employee.as_ref().map(|e| &e.name) != Some(&me.employee.name) {
+                cfg.settings = me.settings;
+                cfg.employee = Some(me.employee);
+                self.save_config(&cfg);
+            }
+        }
+        if let Some(request) = me.screenshot_request.filter(|request| {
+            request.expires_at > now_ms() && self.tracking_active()
+        }) {
+            self.status.lock().unwrap().screenshot_notice =
+                Some("Your administrator has requested a one-time screenshot. It will be captured now.".into());
+            notify_ui(app);
+            if let Err(e) = self.fulfill_screenshot_request(request).await {
+                log::warn!("administrator screenshot request failed: {e:#}");
+                self.status.lock().unwrap().screenshot_notice =
+                    Some("Your administrator requested a screenshot, but capture could not be completed. It will expire shortly.".into());
+            }
         }
         Ok(())
     }
@@ -468,29 +445,22 @@ impl Agent {
         self.status.lock().unwrap().permissions = perms;
     }
 
-    async fn take_screenshot(&self) -> anyhow::Result<()> {
+    async fn fulfill_screenshot_request(&self, request: api::ScreenshotRequest) -> anyhow::Result<()> {
+        let client = self.client().ok_or_else(|| anyhow::anyhow!("agent is not enrolled"))?;
         let blur = self.config.lock().unwrap().settings.screenshot_blur;
+        self.status.lock().unwrap().screenshot_notice =
+            Some("Your administrator requested a one-time screenshot. Capture is in progress.".into());
         let taken_at = now_ms();
         let images = platform::capture_screens().await?;
         let jpeg = tauri::async_runtime::spawn_blocking(move || capture::process(&images, blur)).await??;
-        let id = uuid::Uuid::new_v4().to_string();
-        let path = self.paths.screens_dir.join(format!("{id}.jpg"));
-        std::fs::write(&path, jpeg)?;
-        self.store.lock().unwrap().insert_screenshot(&QueuedScreenshot {
-            id,
-            taken_at,
-            path: path.to_string_lossy().into_owned(),
-        })?;
+        client.post_screenshot(&uuid::Uuid::new_v4().to_string(), &request.id, taken_at, jpeg).await
+            .map_err(|e| anyhow::anyhow!(e.to_string()))?;
+        self.status.lock().unwrap().screenshot_notice =
+            Some("The administrator-requested screenshot was captured and uploaded.".into());
         self.status.lock().unwrap().last_screenshot_at = Some(taken_at);
         Ok(())
     }
-}
 
-/// Next screenshot time: the configured interval ±30 %, so captures aren't predictable.
-fn next_screenshot_delay_ms(interval_sec: u64) -> i64 {
-    let base = (interval_sec.max(30) * 1000) as i64;
-    let jitter = (uuid::Uuid::new_v4().as_u128() % 600) as i64 - 300; // -300..299 per mille
-    base + base * jitter / 1000
 }
 
 fn notify_ui(app: &AppHandle) {
@@ -498,7 +468,13 @@ fn notify_ui(app: &AppHandle) {
     let view = agent.view();
     if let Some(items) = agent.tray_items.lock().unwrap().as_ref() {
         let mins = view.today_active_ms / 60_000;
-        let status = if !view.enrolled {
+        let status = if let Some(notice) = view.screenshot_notice.as_deref() {
+            if notice.contains("in progress") || notice.contains("requested") {
+                "Screenshot requested by administrator".to_string()
+            } else {
+                notice.to_string()
+            }
+        } else if !view.enrolled {
             "Not set up".to_string()
         } else if view.clocked_in {
             format!("Tracking · {}h {:02}m today", mins / 60, mins % 60)
@@ -506,10 +482,8 @@ fn notify_ui(app: &AppHandle) {
             format!("Paused · {}h {:02}m today", mins / 60, mins % 60)
         };
         let _ = items.status.set_text(status);
-        let _ = items
-            .toggle
-            .set_text(if view.clocked_in { "Clock out" } else { "Clock in" });
-        let _ = items.toggle.set_enabled(view.enrolled);
+        let _ = items.toggle.set_text("Attendance automatic");
+        let _ = items.toggle.set_enabled(false);
     }
     if let Some(tray) = app.tray_by_id("main") {
         let mut tip = if view.clocked_in { "openv360 — tracking".to_string() } else { "openv360 — not tracking".to_string() };
@@ -563,13 +537,9 @@ fn spawn_loops(app: AppHandle) {
                 title: config::recorded_window_title(win.title, titles),
                 meeting,
             };
-            // Publish the current idle for the screenshot loop. A live meeting
+            // Publish the current idle state. A live meeting
             // counts as active (idle 0) so we still capture while the user is on a
             // call and only listening.
-            agent.last_idle_ms.store(
-                if meeting { 0 } else { idle.unwrap_or(0) },
-                std::sync::atomic::Ordering::Relaxed,
-            );
             let done = agent.builder.lock().unwrap().push(&sample, idle_threshold_ms);
             for seg in done {
                 if let Err(e) = agent.store.lock().unwrap().insert_segment(&seg) {
@@ -582,61 +552,8 @@ fn spawn_loops(app: AppHandle) {
         }
     });
 
-    // Screenshots.
-    let a = app.clone();
-    tauri::async_runtime::spawn(async move {
-        let agent = a.state::<Arc<Agent>>().inner().clone();
-        loop {
-            tokio::time::sleep(Duration::from_secs(5)).await;
-            let (enabled, interval, stop_idle_ms) = {
-                let c = agent.config.lock().unwrap();
-                (
-                    c.settings.screenshots_enabled,
-                    c.settings.screenshot_interval_sec,
-                    c.settings.screenshot_idle_stop_sec as i64 * 1000,
-                )
-            };
-            if !agent.tracking_active() || !enabled {
-                agent.status.lock().unwrap().next_screenshot_at = None;
-                continue;
-            }
-            let now = now_ms();
-            let next = {
-                let mut s = agent.status.lock().unwrap();
-                *s.next_screenshot_at
-                    .get_or_insert_with(|| now + next_screenshot_delay_ms(interval))
-            };
-            if now < next {
-                continue;
-            }
-            // Due. Capture every interval regardless of whether the user is
-            // actively working or briefly idle — EXCEPT once they've been idle
-            // beyond `screenshot_idle_stop_sec`, when we pause capturing until
-            // they're active again (don't reschedule, so the first active moment
-            // after the due time captures right away). 0 = never pause. A live
-            // meeting counts as active (last_idle_ms is published as 0).
-            if stop_idle_ms > 0
-                && agent.last_idle_ms.load(std::sync::atomic::Ordering::Relaxed) >= stop_idle_ms
-            {
-                continue;
-            }
-            match agent.take_screenshot().await {
-                Ok(()) => log::info!("screenshot captured"),
-                // A capture failure is almost always benign on an always-on
-                // machine: the session is locked, the RDP console is disconnected,
-                // or it's a headless server with no desktop. Screenshots are
-                // best-effort, so log quietly (debug) and do NOT raise a
-                // dashboard-facing error — that was just recurring noise. A
-                // missing Screen Recording permission is surfaced separately via
-                // diagnostics(), so real misconfig is still visible.
-                Err(e) => log::debug!("screenshot skipped: {e:#}"),
-            }
-            agent.status.lock().unwrap().next_screenshot_at =
-                Some(now_ms() + next_screenshot_delay_ms(interval));
-            notify_ui(&a);
-        }
-    });
-
+    // Periodic screenshot capture is intentionally disabled. Screenshots are
+    // captured only in response to an authenticated, audited one-shot request.
     // Sync.
     let a = app.clone();
     tauri::async_runtime::spawn(async move {
@@ -648,7 +565,7 @@ fn spawn_loops(app: AppHandle) {
                 if result.is_ok() {
                     // Poll settings + remote commands every cycle so a dashboard
                     // pause/uninstall takes effect within about a minute.
-                    result = agent.refresh_settings().await;
+                    result = agent.refresh_settings(&a).await;
                 }
                 match result {
                     Ok(()) => {
@@ -1019,15 +936,3 @@ pub fn run() {
         .expect("error while running openv360");
 }
 
-#[cfg(test)]
-mod tests {
-    #[test]
-    fn screenshot_jitter_stays_in_range() {
-        for _ in 0..1000 {
-            let d = super::next_screenshot_delay_ms(600);
-            assert!((420_000..780_000).contains(&d), "{d}");
-        }
-        // Very small intervals are clamped to 30 s.
-        assert!(super::next_screenshot_delay_ms(1) >= 21_000);
-    }
-}

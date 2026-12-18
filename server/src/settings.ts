@@ -109,7 +109,8 @@ export const settingsPatchSchema = {
   additionalProperties: false,
   properties: {
     orgName: { type: "string", minLength: 1, maxLength: 100, pattern: "\\S" },
-    screenshotsEnabled: { type: "boolean" },
+    // Scheduled screenshot capture is disabled in v0.2; screenshots are one-shot admin requests only.
+    screenshotsEnabled: { type: "boolean", const: false },
     screenshotIntervalSec: { type: "integer", minimum: 60, maximum: 86400 },
     screenshotBlur: { type: "boolean" },
     idleThresholdSec: { type: "integer", minimum: 30, maximum: 7200 },

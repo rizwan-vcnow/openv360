@@ -397,6 +397,7 @@ export async function adminRoutes(app: FastifyInstance, { db, config }: { db: Db
               osVersion: d.os_version,
               agentVersion: d.agent_version,
               lastSeenAt: d.last_seen_at,
+              online: d.last_seen_at !== null && Date.now() - d.last_seen_at < 30 * 60 * 1000,
               command: d.command,
               suspicious: d.suspicious_at !== null,
             }));
@@ -593,6 +594,60 @@ export async function adminRoutes(app: FastifyInstance, { db, config }: { db: Db
     r.post<{ Params: { id: string } }>("/api/devices/:id/stop", setCommand("stop"));
     r.post<{ Params: { id: string } }>("/api/devices/:id/resume", setCommand("none"));
     r.post<{ Params: { id: string } }>("/api/devices/:id/uninstall", setCommand("uninstall"));
+
+    // Owner-only one-shot screenshot request. Offline devices are rejected rather
+    // than leaving an indefinite queued capture; requests expire after two minutes.
+    r.post<{ Params: { id: string } }>("/api/devices/:id/screenshot-request", async (req, reply) => {
+      if (!ownerOnly(req, reply)) return;
+      if (!UUID_RE.test(req.params.id)) return badId(reply);
+      const now = Date.now();
+      const { rows } = await db.query<{ id: string; employee_id: string; hostname: string; last_seen_at: number | null }>(
+        "SELECT id, employee_id, hostname, last_seen_at FROM devices WHERE id = $1 AND revoked_at IS NULL",
+        [req.params.id],
+      );
+      const device = rows[0];
+      if (!device) return badId(reply);
+      if (device.last_seen_at === null || now - device.last_seen_at >= 30 * 60 * 1000)
+        return reply.code(409).send({ error: "device is offline; screenshot request was not queued" });
+      await db.query(
+        "UPDATE screenshot_requests SET status = 'expired' WHERE device_id = $1 AND status = 'pending'",
+        [device.id],
+      );
+      const requestId = crypto.randomUUID();
+      const expiresAt = now + 2 * 60 * 1000;
+      await db.query(
+        `INSERT INTO screenshot_requests (id, employee_id, device_id, admin_id, admin_name, status, created_at, expires_at)
+         VALUES ($1,$2,$3,$4,$5,'pending',$6,$7)`,
+        [requestId, device.employee_id, device.id, req.admin!.id, req.admin!.name, now, expiresAt],
+      );
+      await writeAudit(db, req.admin, "screenshot.requested", JSON.stringify({
+        requestId, employeeId: device.employee_id, deviceId: device.id, hostname: device.hostname, expiresAt,
+      }));
+      return { requestId, status: "pending", expiresAt };
+    });
+
+    r.get("/api/screenshot-requests", async (req, reply) => {
+      if (!ownerOnly(req, reply)) return;
+      await db.query("UPDATE screenshot_requests SET status = 'expired' WHERE status = 'pending' AND expires_at <= $1", [Date.now()]);
+      const { rows } = await db.query<{
+        id: string; employee_id: string; employee_name: string; device_id: string; hostname: string;
+        admin_name: string; status: string; created_at: number; expires_at: number; completed_at: number | null;
+        screenshot_id: string | null;
+      }>(
+        `SELECT sr.id, sr.employee_id, e.name AS employee_name, sr.device_id, d.hostname,
+                sr.admin_name, sr.status, sr.created_at::float8 AS created_at,
+                sr.expires_at::float8 AS expires_at, sr.completed_at::float8 AS completed_at, sr.screenshot_id
+         FROM screenshot_requests sr
+         JOIN employees e ON e.id = sr.employee_id
+         JOIN devices d ON d.id = sr.device_id
+         ORDER BY sr.created_at DESC LIMIT 100`,
+      );
+      return { requests: rows.map((x) => ({
+        id: x.id, employeeId: x.employee_id, employeeName: x.employee_name, deviceId: x.device_id,
+        hostname: x.hostname, adminName: x.admin_name, status: x.status, createdAt: x.created_at,
+        expiresAt: x.expires_at, completedAt: x.completed_at, screenshotId: x.screenshot_id,
+      })) };
+    });
 
     // One-shot "update now": the agent runs an update check on its next poll.
     // Separate from `command` so it doesn't disturb a paused/uninstalling device.

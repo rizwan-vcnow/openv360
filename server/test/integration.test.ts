@@ -40,6 +40,7 @@ describe.skipIf(!DATABASE_URL)("integration (postgres)", () => {
   let dataDir: string;
   let admin = "";
   let device = "";
+  let deviceId = "";
   let employeeId = "";
   const auth = (t: string) => ({ authorization: `Bearer ${t}` });
 
@@ -113,6 +114,8 @@ describe.skipIf(!DATABASE_URL)("integration (postgres)", () => {
     expect(enr.json().employee.name).toBe("Jane Doe");
     expect(enr.json().settings.screenshotIntervalSec).toBe(600);
     device = enr.json().deviceToken;
+    deviceId = (await app.inject({ url: "/api/employees", headers: auth(admin) })).json().employees
+      .find((e: { id: string }) => e.id === employeeId).devices[0].id;
     const reuse = await app.inject({ method: "POST", url: "/api/agent/enroll", payload: body });
     expect(reuse.statusCode).toBe(400);
     expect((await app.inject({ url: "/api/agent/me", headers: auth(device) })).json().employee.id).toBe(employeeId);
@@ -157,14 +160,21 @@ describe.skipIf(!DATABASE_URL)("integration (postgres)", () => {
     expect(badRes.json()).toEqual({ accepted: 0, dropped: 3 });
 
     const shotId = crypto.randomUUID();
-    const mp = multipart({ id: shotId, takenAt: String(m(550)) }, { name: "s.png", data: PNG, type: "image/png" });
+    const request = await app.inject({ method: "POST", url: `/api/devices/${deviceId}/screenshot-request`, headers: auth(admin) });
+    expect(request.statusCode).toBe(200);
+    const requestId = request.json().requestId as string;
+    const agentPoll = await app.inject({ url: "/api/agent/me", headers: auth(device) });
+    expect(agentPoll.json().screenshotRequest).toMatchObject({ id: requestId });
+    const mp = multipart({ id: shotId, requestId, takenAt: String(m(550)) }, { name: "s.png", data: PNG, type: "image/png" });
     const up = await app.inject({ method: "POST", url: "/api/agent/screenshots", headers: { ...auth(device), ...mp.headers }, payload: mp.payload });
     expect(up.statusCode).toBe(200);
+    const history = await app.inject({ url: "/api/screenshot-requests", headers: auth(admin) });
+    expect(history.json().requests[0]).toMatchObject({ id: requestId, status: "completed", screenshotId: shotId });
     const up2 = await app.inject({ method: "POST", url: "/api/agent/screenshots", headers: { ...auth(device), ...mp.headers }, payload: mp.payload });
     expect(up2.json()).toEqual({ accepted: 1 });
-    const notImg = multipart({ id: crypto.randomUUID(), takenAt: String(m(550)) }, { name: "x.png", data: Buffer.from("hello"), type: "image/png" });
+    const notImg = multipart({ id: crypto.randomUUID(), requestId, takenAt: String(m(550)) }, { name: "x.png", data: Buffer.from("hello"), type: "image/png" });
     expect((await app.inject({ method: "POST", url: "/api/agent/screenshots", headers: { ...auth(device), ...notImg.headers }, payload: notImg.payload })).statusCode).toBe(415);
-    const oldShot = multipart({ id: crypto.randomUUID(), takenAt: String(Date.now() - 40 * 24 * 3600 * 1000) }, { name: "old.png", data: PNG, type: "image/png" });
+    const oldShot = multipart({ id: crypto.randomUUID(), requestId, takenAt: String(Date.now() - 40 * 24 * 3600 * 1000) }, { name: "old.png", data: PNG, type: "image/png" });
     expect((await app.inject({ method: "POST", url: "/api/agent/screenshots", headers: { ...auth(device), ...oldShot.headers }, payload: oldShot.payload })).statusCode).toBe(400);
 
     const dayRes = await app.inject({ url: `/api/employees/${employeeId}/day?date=${date}&tzOffsetMin=0`, headers: auth(admin) });
@@ -207,8 +217,12 @@ describe.skipIf(!DATABASE_URL)("integration (postgres)", () => {
     const dt = enr.deviceToken;
     const base = Math.floor((Date.now() - 24 * 3600 * 1000) / 3_600_000) * 3_600_000; // a past clock hour
     let lastStatus = 0;
+    const capDeviceId = (await app.inject({ url: "/api/employees", headers: auth(admin) })).json().employees
+      .find((e: { id: string }) => e.id === emp.employee.id).devices[0].id;
     for (let i = 0; i <= 50; i++) {
-      const mp = multipart({ id: crypto.randomUUID(), takenAt: String(base + i * 1000) }, { name: "s.png", data: PNG, type: "image/png" });
+      const req = await app.inject({ method: "POST", url: `/api/devices/${capDeviceId}/screenshot-request`, headers: auth(admin) });
+      expect(req.statusCode).toBe(200);
+      const mp = multipart({ id: crypto.randomUUID(), requestId: req.json().requestId, takenAt: String(base + i * 1000) }, { name: "s.png", data: PNG, type: "image/png" });
       lastStatus = (await app.inject({ method: "POST", url: "/api/agent/screenshots", headers: { ...auth(dt), ...mp.headers }, payload: mp.payload })).statusCode;
     }
     expect(lastStatus).toBe(429); // the 51st within the hour is dropped
@@ -233,11 +247,11 @@ describe.skipIf(!DATABASE_URL)("integration (postgres)", () => {
   });
 
   it("updates settings and revokes devices", async () => {
-    const put = await app.inject({ method: "PUT", url: "/api/settings", headers: auth(admin), payload: { screenshotIntervalSec: 300, screenshotBlur: true, orgName: "  Acme Corp " } });
-    expect(put.json()).toMatchObject({ orgName: "Acme Corp", screenshotIntervalSec: 300, screenshotBlur: true, screenshotsEnabled: true });
+    const put = await app.inject({ method: "PUT", url: "/api/settings", headers: auth(admin), payload: { screenshotBlur: true, orgName: "  Acme Corp " } });
+    expect(put.json()).toMatchObject({ orgName: "Acme Corp", screenshotBlur: true, screenshotsEnabled: false });
     expect((await app.inject({ method: "PUT", url: "/api/settings", headers: auth(admin), payload: { orgName: "   " } })).statusCode).toBe(400);
-    expect((await app.inject({ method: "PUT", url: "/api/settings", headers: auth(admin), payload: { screenshotIntervalSec: 5 } })).statusCode).toBe(400);
-    expect((await app.inject({ url: "/api/agent/settings", headers: auth(device) })).json().screenshotIntervalSec).toBe(300);
+    expect((await app.inject({ method: "PUT", url: "/api/settings", headers: auth(admin), payload: { screenshotsEnabled: true } })).statusCode).toBe(400);
+    expect((await app.inject({ url: "/api/agent/settings", headers: auth(device) })).json().screenshotsEnabled).toBe(false);
 
     const emps = (await app.inject({ url: "/api/employees", headers: auth(admin) })).json().employees;
     expect(emps[0].devices).toHaveLength(1);

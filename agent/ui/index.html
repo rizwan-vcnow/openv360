@@ -36,23 +36,24 @@
   <main id="home" hidden>
     <header>
       <div class="brand"><span class="logo"></span>openv360</div>
-      <span class="pill" id="pill">Paused</span>
+      <span class="pill" id="pill">Attendance automatic</span>
     </header>
 
     <section class="hero">
       <div class="muted small" id="who"></div>
       <div class="today" id="today">0h 00m</div>
       <div class="muted small">active today</div>
-      <button class="primary big" id="toggle">Clock in</button>
+      <button class="primary big" id="toggle" hidden disabled>Attendance is automatic</button>
     </section>
 
     <div class="notice warn" id="diagnostics" hidden></div>
+    <div class="notice warn" id="screenshot-notice" role="status" aria-live="polite" hidden></div>
     <div class="notice error" id="home-error" hidden></div>
 
     <section class="card">
       <h2>What's being recorded</h2>
       <ul class="recorded" id="recorded"></ul>
-      <p class="muted small">Only while you're clocked in. Your administrator can see this data.</p>
+      <p class="muted small">Activity is recorded automatically while this device is enrolled. Your administrator can see this data.</p>
     </section>
 
     <section class="card rows">
@@ -64,7 +65,7 @@
 
     <label class="switch">
       <input type="checkbox" id="auto" />
-      <span>Start tracking automatically when I log in</span>
+      <span>Start Openv360 automatically when I log in</span>
     </label>
 
     <footer>

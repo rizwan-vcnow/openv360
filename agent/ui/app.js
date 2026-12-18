@@ -88,7 +88,7 @@ function render(s) {
     ["Active and idle time", true],
     ["Which app is in use", true],
     ["Window titles", st.trackWindowTitles],
-    [`Screenshots about every ${Math.round(st.screenshotIntervalSec / 60)} min${st.screenshotBlur ? " (blurred)" : ""}`, st.screenshotsEnabled],
+    [`One-time screenshots requested by your administrator${st.screenshotBlur ? " (blurred)" : ""}`, true],
   ];
   $("recorded").replaceChildren(
     ...items.map(([text, on]) => {
@@ -99,13 +99,14 @@ function render(s) {
     }),
   );
 
-  $("next-shot").textContent = s.clockedIn && st.screenshotsEnabled ? fmtUntil(s.nextScreenshotAt) : "—";
+  $("next-shot").textContent = "On demand only";
   $("last-shot").textContent = fmtTime(s.lastScreenshotAt);
   $("last-sync").textContent = fmtTime(s.lastSyncAt);
   $("pending").textContent = String(s.pendingUploads);
   const notes = [...(s.diagnostics || [])];
   if (s.pausedByAdmin) notes.unshift("Your administrator has paused tracking for this device.");
   show($("diagnostics"), notes.join("\n\n"));
+  show($("screenshot-notice"), s.screenshotNotice);
   show($("home-error"), s.lastError);
 }
 

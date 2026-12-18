@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
-import { api, tzOffset, type Device, type Employee } from "../api";
+import { api, screenshotUrl, tzOffset, type Device, type Employee } from "../api";
 import { CopyField } from "../components/CopyField";
 import { DeviceMenu } from "../components/DeviceMenu";
 import { Modal } from "../components/Modal";
@@ -13,7 +13,6 @@ const OS_TABS: { key: Os; label: string }[] = [
   { key: "macos", label: "macOS" },
   { key: "windows", label: "Windows" },
 ];
-const ONLINE_MS = 3 * 60 * 1000;
 
 function installCommand(os: Os, origin: string, code: string): string {
   return os === "windows"
@@ -42,13 +41,20 @@ export function AgentsPage() {
   const [expiresAt, setExpiresAt] = useState<number | null>(null);
   const [busy, setBusy] = useState(false);
   const [adding, setAdding] = useState(false);
+  const [screenshotBusy, setScreenshotBusy] = useState<string | null>(null);
+  const [screenshotMessage, setScreenshotMessage] = useState<string | null>(null);
+  const [screenshotRequests, setScreenshotRequests] = useState<{ id: string; employeeName: string; hostname: string; adminName: string; status: string; createdAt: number; expiresAt: number; screenshotId: string | null }[]>([]);
 
   const origin = window.location.origin;
 
   const load = useCallback(async () => {
     try {
-      const r = await api<{ employees: Employee[] }>(`/api/employees?tzOffsetMin=${tzOffset()}`);
+      const [r, requests] = await Promise.all([
+        api<{ employees: Employee[] }>(`/api/employees?tzOffsetMin=${tzOffset()}`),
+        api<{ requests: { id: string; employeeName: string; hostname: string; adminName: string; status: string; createdAt: number; expiresAt: number; screenshotId: string | null }[] }>("/api/screenshot-requests"),
+      ]);
       setList(r.employees);
+      setScreenshotRequests(requests.requests);
       setError(null);
     } catch (e) {
       setError((e as Error).message);
@@ -76,6 +82,23 @@ export function AgentsPage() {
     }
   }
 
+  async function requestScreenshot(device: Device, employeeName: string) {
+    if (!window.confirm(`Request one screenshot from ${employeeName} on ${device.hostname}? The employee will be notified. The request expires after two minutes.`)) return;
+    setScreenshotBusy(device.id);
+    setScreenshotMessage(null);
+    try {
+      const result = await api<{ requestId: string; status: string; expiresAt: number }>(
+        `/api/devices/${device.id}/screenshot-request`,
+        { method: "POST" },
+      );
+      setScreenshotMessage(`Screenshot request sent to ${employeeName}. The request expires at ${new Date(result.expiresAt).toLocaleTimeString()}.`);
+    } catch (e) {
+      setError((e as Error).message);
+    } finally {
+      setScreenshotBusy(null);
+    }
+  }
+
   async function addPerson(name: string, email: string, team: string) {
     const body: Record<string, string> = { name };
     if (email) body.email = email;
@@ -94,7 +117,7 @@ export function AgentsPage() {
     for (const e of list ?? []) for (const d of e.devices) rows.push({ device: d, person: e });
     return rows.sort((a, b) => (b.device.lastSeenAt ?? 0) - (a.device.lastSeenAt ?? 0));
   }, [list]);
-  const onlineCount = devices.filter((r) => r.device.lastSeenAt && Date.now() - r.device.lastSeenAt < ONLINE_MS).length;
+  const onlineCount = devices.filter((r) => r.device.online).length;
 
   return (
     <div className="page">
@@ -105,6 +128,7 @@ export function AgentsPage() {
         </div>
       </header>
       {error && <div className="error" role="alert">{error}</div>}
+      {screenshotMessage && <div className="notice" role="status">{screenshotMessage}</div>}
 
       <section className="card">
         <h2 className="card-title">Add an agent</h2>
@@ -169,6 +193,29 @@ export function AgentsPage() {
 
       <section className="card">
         <div className="card-head">
+          <h2 className="card-title">Screenshot request history</h2>
+          <span className="muted small">One-time requests · latest 100</span>
+        </div>
+        {screenshotRequests.length === 0 ? <p className="muted">No screenshot requests yet.</p> : (
+          <div className="log-scroll">
+            <table className="log">
+              <thead><tr><th>Employee / device</th><th>Requested by</th><th>Requested at</th><th>Status</th><th>Capture</th></tr></thead>
+              <tbody>{screenshotRequests.map((request) => (
+                <tr key={request.id}>
+                  <td>{request.employeeName}<div className="muted small">{request.hostname}</div></td>
+                  <td>{request.adminName}</td>
+                  <td className="small muted">{new Date(request.createdAt).toLocaleString()}</td>
+                  <td className="small">{request.status}</td>
+                  <td>{request.screenshotId ? <a href={screenshotUrl(request.screenshotId)} target="_blank" rel="noreferrer">View capture</a> : "—"}</td>
+                </tr>
+              ))}</tbody>
+            </table>
+          </div>
+        )}
+      </section>
+
+      <section className="card">
+        <div className="card-head">
           <h2 className="card-title">Connected devices</h2>
           <span className="muted small">{devices.length} device{devices.length === 1 ? "" : "s"} · {onlineCount} online now</span>
         </div>
@@ -182,7 +229,7 @@ export function AgentsPage() {
               </thead>
               <tbody>
                 {devices.map(({ device: d, person }) => {
-                  const online = d.lastSeenAt && Date.now() - d.lastSeenAt < ONLINE_MS;
+                  const online = d.online;
                   return (
                     <tr key={d.id}>
                       <td className="app">{d.hostname || "unknown"}{online && <span className="dot-online" title="Online now" />}</td>
@@ -190,7 +237,10 @@ export function AgentsPage() {
                       <td><OsBadge d={d} /> <span className="muted small">{d.osVersion}</span></td>
                       <td className="mono small muted">{d.agentVersion}</td>
                       <td className="small muted">{relative(d.lastSeenAt)}</td>
-                      <td className="row-actions"><DeviceMenu device={d} onChanged={load} onError={setError} /></td>
+                      <td className="row-actions">
+                        {online && <button className="btn btn-small" disabled={screenshotBusy === d.id} onClick={() => requestScreenshot(d, person.name)}>{screenshotBusy === d.id ? "Requesting…" : "Request screenshot"}</button>}
+                        <DeviceMenu device={d} onChanged={load} onError={setError} />
+                      </td>
                     </tr>
                   );
                 })}

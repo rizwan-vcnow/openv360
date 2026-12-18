@@ -16,6 +16,11 @@ pub fn self_uninstall(config_dir: &Path, data_dir: &Path) {
     // Stand the watchdog down first so it doesn't respawn us mid-removal (removing
     // the data dir below also stops it, but the marker makes the intent explicit).
     crate::watchdog::mark_standdown(data_dir);
+    // Remove the Windows recovery task before deleting its guard script or data
+    // directory. Otherwise Task Scheduler can race the file cleanup and restart
+    // the agent during a legitimate remote uninstall.
+    #[cfg(windows)]
+    windows_prepare_uninstall();
     let _ = std::fs::remove_dir_all(config_dir);
     let _ = std::fs::remove_dir_all(data_dir);
 
@@ -70,10 +75,16 @@ fn macos() {
 }
 
 #[cfg(windows)]
-fn windows() {
+fn windows_prepare_uninstall() {
+    // Do not use schtasks /End here: the agent may have been launched by
+    // this task, and ending the task could terminate the current uninstall.
     let _ = Command::new("schtasks")
         .args(["/Delete", "/TN", "openv360", "/F"])
         .output();
+}
+
+#[cfg(windows)]
+fn windows() {
     schedule_self_delete_and_exit();
 }
 
@@ -101,10 +112,13 @@ fn schedule_self_delete_and_exit() {
     if let Some(exe) = exe {
         let dir = exe.parent().map(|p| p.to_path_buf());
         if let Some(dir) = dir {
-            let _ = Command::new("cmd")
-                .args(["/C", "timeout /t 3 >nul & rmdir /s /q"])
-                .arg(dir)
-                .spawn();
+            // Windows paths cannot contain a double quote; quoting the complete
+            // path keeps spaces and Unicode directory names intact for cmd.exe.
+            let command = format!(
+                "timeout /t 3 >nul & rmdir /s /q \"{}\"", 
+                dir.to_string_lossy()
+            );
+            let _ = Command::new("cmd").args(["/C", &command]).spawn();
         }
     }
     log::info!("uninstall complete; exiting");
