@@ -43,7 +43,20 @@ try {
 }
 Remove-Item $checksumFile -Force -ErrorAction SilentlyContinue
 
+# Put the running build into an explicit controlled-stop state before replacing
+# it, so its watchdog cannot race the installer and relaunch the old executable.
+$dataDir = Join-Path $env:APPDATA "org.openv360.agent"
+New-Item -ItemType Directory -Force -Path $dataDir | Out-Null
+[IO.File]::WriteAllText((Join-Path $dataDir "standdown"), [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds().ToString())
 Get-Process openv360-agent -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
+$stopDeadline = (Get-Date).AddSeconds(15)
+while ((Get-Process -Name "openv360-agent" -ErrorAction SilentlyContinue) -and (Get-Date) -lt $stopDeadline) {
+  Start-Sleep -Milliseconds 250
+}
+if (Get-Process -Name "openv360-agent" -ErrorAction SilentlyContinue) {
+  Remove-Item (Join-Path $dataDir "standdown") -Force -ErrorAction SilentlyContinue
+  Die "existing Openv360 process did not stop; installer has not replaced it"
+}
 Say "Installing"
 $p = Start-Process -FilePath $tmp -ArgumentList "/S" -Wait -PassThru
 Remove-Item $tmp -Force -ErrorAction SilentlyContinue
@@ -86,6 +99,7 @@ if (-not (Get-ScheduledTask -TaskName "openv360" -ErrorAction SilentlyContinue))
 }
 Say "Installed visible startup/recovery task (sign-in + 2-minute recovery check)"
 
+Remove-Item (Join-Path $dataDir "standdown") -Force -ErrorAction SilentlyContinue
 Say "Starting openv360 in service mode"
 Start-Process -FilePath $exe -ArgumentList @('--autostart','--service')
 if ($Code) { Say "Done. openv360 is connecting to $Server - look for its icon in the system tray." }
