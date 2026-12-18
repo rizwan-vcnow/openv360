@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
-import { api, tzOffset, type Device, type Employee } from "../api";
+import { api, screenshotUrl, tzOffset, type Device, type Employee } from "../api";
 import { CopyField } from "../components/CopyField";
 import { DeviceMenu } from "../components/DeviceMenu";
 import { Modal } from "../components/Modal";
@@ -43,13 +43,18 @@ export function AgentsPage() {
   const [adding, setAdding] = useState(false);
   const [screenshotBusy, setScreenshotBusy] = useState<string | null>(null);
   const [screenshotMessage, setScreenshotMessage] = useState<string | null>(null);
+  const [screenshotRequests, setScreenshotRequests] = useState<{ id: string; employeeName: string; hostname: string; adminName: string; status: string; createdAt: number; expiresAt: number; screenshotId: string | null }[]>([]);
 
   const origin = window.location.origin;
 
   const load = useCallback(async () => {
     try {
-      const r = await api<{ employees: Employee[] }>(`/api/employees?tzOffsetMin=${tzOffset()}`);
+      const [r, requests] = await Promise.all([
+        api<{ employees: Employee[] }>(`/api/employees?tzOffsetMin=${tzOffset()}`),
+        api<{ requests: { id: string; employeeName: string; hostname: string; adminName: string; status: string; createdAt: number; expiresAt: number; screenshotId: string | null }[] }>("/api/screenshot-requests"),
+      ]);
       setList(r.employees);
+      setScreenshotRequests(requests.requests);
       setError(null);
     } catch (e) {
       setError((e as Error).message);
@@ -184,6 +189,29 @@ export function AgentsPage() {
           <p className="hint">To force an immediate update on one machine, re-run the install one-liner (no code needed — it keeps the existing enrollment):</p>
           <CopyField value={os === "windows" ? `& ([scriptblock]::Create((irm ${origin}/install.ps1)))` : `curl -fsSL ${origin}/install.sh | sh`} />
         </details>
+      </section>
+
+      <section className="card">
+        <div className="card-head">
+          <h2 className="card-title">Screenshot request history</h2>
+          <span className="muted small">One-time requests · latest 100</span>
+        </div>
+        {screenshotRequests.length === 0 ? <p className="muted">No screenshot requests yet.</p> : (
+          <div className="log-scroll">
+            <table className="log">
+              <thead><tr><th>Employee / device</th><th>Requested by</th><th>Requested at</th><th>Status</th><th>Capture</th></tr></thead>
+              <tbody>{screenshotRequests.map((request) => (
+                <tr key={request.id}>
+                  <td>{request.employeeName}<div className="muted small">{request.hostname}</div></td>
+                  <td>{request.adminName}</td>
+                  <td className="small muted">{new Date(request.createdAt).toLocaleString()}</td>
+                  <td className="small">{request.status}</td>
+                  <td>{request.screenshotId ? <a href={screenshotUrl(request.screenshotId)} target="_blank" rel="noreferrer">View capture</a> : "—"}</td>
+                </tr>
+              ))}</tbody>
+            </table>
+          </div>
+        )}
       </section>
 
       <section className="card">
