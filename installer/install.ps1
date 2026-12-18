@@ -58,9 +58,15 @@ if (Get-Process -Name "openv360-agent" -ErrorAction SilentlyContinue) {
   Die "existing Openv360 process did not stop; installer has not replaced it"
 }
 Say "Installing"
-$p = Start-Process -FilePath $tmp -ArgumentList "/S" -Wait -PassThru
-Remove-Item $tmp -Force -ErrorAction SilentlyContinue
-if ($p.ExitCode -ne 0) { Die "installer exited with code $($p.ExitCode)" }
+try {
+  $p = Start-Process -FilePath $tmp -ArgumentList "/S" -Wait -PassThru
+  if ($p.ExitCode -ne 0) { throw "installer exited with code $($p.ExitCode)" }
+} catch {
+  Remove-Item (Join-Path $dataDir "standdown") -Force -ErrorAction SilentlyContinue
+  Die "installation failed: $($_.Exception.Message)"
+} finally {
+  Remove-Item $tmp -Force -ErrorAction SilentlyContinue
+}
 
 if ($Code) {
   $dir = Join-Path $env:APPDATA "org.openv360.agent"
