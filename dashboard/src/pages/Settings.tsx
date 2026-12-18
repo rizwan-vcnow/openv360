@@ -75,7 +75,6 @@ export function SettingsPage() {
     setS({ ...s, [k]: v });
     if (/^#[0-9a-fA-F]{6}$/.test(v)) applyBrand({ ...getBrand(), [k]: v });
   };
-  const minutes = Math.round(s.screenshotIntervalSec / 60);
 
   return (
     <div className="page">
@@ -114,25 +113,9 @@ export function SettingsPage() {
         </div>
         <p className="hint">Color and logo changes save when you click Save; the preview updates immediately.</p>
 
-        <h2 className="card-title">Screenshots</h2>
-        <Toggle label="Capture screenshots" hint="Employees see a notice in the agent whenever screenshots are on." checked={s.screenshotsEnabled} onChange={(v) => set("screenshotsEnabled", v)} />
-        <label className={s.screenshotsEnabled ? "" : "disabled"}>
-          Interval
-          <div className="row">
-            <input type="number" min={1} max={1440} value={minutes} disabled={!s.screenshotsEnabled}
-              onChange={(e) => set("screenshotIntervalSec", Math.max(1, Number(e.target.value) || 1) * 60)} />
-            <span className="muted">minutes between screenshots</span>
-          </div>
-        </label>
-        <Toggle label="Blur screenshots" hint="Blurs the whole image on the device before upload. This is not selective masking of sensitive fields." checked={s.screenshotBlur} disabled={!s.screenshotsEnabled} onChange={(v) => set("screenshotBlur", v)} />
-        <label className={s.screenshotsEnabled ? "" : "disabled"}>
-          Pause when idle for
-          <div className="row">
-            <input type="number" min={0} max={1440} value={Math.round(s.screenshotIdleStopSec / 60)} disabled={!s.screenshotsEnabled}
-              onChange={(e) => set("screenshotIdleStopSec", Math.min(1440, Math.max(0, Number(e.target.value) || 0)) * 60)} />
-            <span className="muted">minutes — screenshots keep going while working or briefly idle, and pause after this much continuous idle (resuming when active). 0 = never pause.</span>
-          </div>
-        </label>
+        <h2 className="card-title">Screenshots (on demand)</h2>
+        <p className="muted">Scheduled screenshot capture is disabled. An owner can request one screenshot from an online device in Agents. The employee is notified in the agent, each request is audited, and requests expire after two minutes.</p>
+        <Toggle label="Blur requested screenshots" hint="Blurs the full image on the device before upload. This is not selective masking of sensitive fields." checked={s.screenshotBlur} onChange={(v) => set("screenshotBlur", v)} />
 
         <h2 className="card-title">Activity</h2>
         <label>
