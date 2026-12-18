@@ -154,9 +154,11 @@ foreach ($case in @("valid", "missing", "malformed", "incorrect")) {
       $verifyAt = [Array]::IndexOf([string[]]$events, "checksum-verified")
       $stopAt = [Array]::IndexOf([string[]]$events, "existing-agent-stopped")
       $installerAt = [Array]::IndexOf([string[]]$events, "installer-launched")
+      $taskAt = [Array]::IndexOf([string[]]$events, "scheduled-task-registered")
       $agentAt = [Array]::IndexOf([string[]]$events, "agent-started")
-      if (-not ($verifyAt -ge 0 -and $verifyAt -lt $stopAt -and $stopAt -lt $installerAt -and $installerAt -lt $agentAt)) {
-        throw "valid scenario did not verify checksum before stopping/replacing the existing agent: $($events -join ', ')"
+      $argsAt = [Array]::IndexOf([string[]]$events, "agent-start-args:--autostart,--service")
+      if (-not ($verifyAt -ge 0 -and $verifyAt -lt $stopAt -and $stopAt -lt $installerAt -and $installerAt -lt $taskAt -and $taskAt -lt $agentAt -and $argsAt -gt $agentAt)) {
+        throw "valid scenario did not verify checksum, register the visible startup task, and launch service mode in order: $($events -join ', ')"
       }
     } else {
       if ($childExit -ne 1) { throw "$case checksum scenario exited with $childExit instead of refusing installation" }
