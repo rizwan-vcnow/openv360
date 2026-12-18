@@ -113,9 +113,21 @@ fn schedule_self_delete_and_exit() {
     if let Some(exe) = exe {
         let dir = exe.parent().map(|p| p.to_path_buf());
         if let Some(dir) = dir {
-            let _ = Command::new("cmd")
-                .args(["/C", "timeout /t 3 >nul & rmdir /s /q"])
-                .arg(dir)
+            // Use an encoded PowerShell command so install paths containing
+            // spaces, quotes or non-ASCII characters are handled as one literal.
+            let script = format!(
+                "Start-Sleep -Seconds 3; Remove-Item -LiteralPath '{}' -Recurse -Force -ErrorAction SilentlyContinue",
+                dir.to_string_lossy().replace('\'', "''")
+            );
+            let encoded = {
+                let mut bytes = Vec::with_capacity(script.len() * 2);
+                for unit in script.encode_utf16() {
+                    bytes.extend_from_slice(&unit.to_le_bytes());
+                }
+                base64_encode(&bytes)
+            };
+            let _ = Command::new("powershell.exe")
+                .args(["-NoProfile", "-NonInteractive", "-WindowStyle", "Hidden", "-EncodedCommand", &encoded])
                 .spawn();
         }
     }
