@@ -13,7 +13,6 @@ const OS_TABS: { key: Os; label: string }[] = [
   { key: "macos", label: "macOS" },
   { key: "windows", label: "Windows" },
 ];
-const ONLINE_MS = 30 * 60 * 1000;
 
 function installCommand(os: Os, origin: string, code: string): string {
   return os === "windows"
