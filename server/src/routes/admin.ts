@@ -397,6 +397,7 @@ export async function adminRoutes(app: FastifyInstance, { db, config }: { db: Db
               osVersion: d.os_version,
               agentVersion: d.agent_version,
               lastSeenAt: d.last_seen_at,
+              online: d.last_seen_at !== null && Date.now() - d.last_seen_at < 30 * 60 * 1000,
               command: d.command,
               suspicious: d.suspicious_at !== null,
             }));
