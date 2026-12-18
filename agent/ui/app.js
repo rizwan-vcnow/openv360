@@ -99,7 +99,7 @@ function render(s) {
     }),
   );
 
-  $("next-shot").textContent = s.clockedIn && st.screenshotsEnabled ? fmtUntil(s.nextScreenshotAt) : "—";
+  $("next-shot").textContent = "On demand only";
   $("last-shot").textContent = fmtTime(s.lastScreenshotAt);
   $("last-sync").textContent = fmtTime(s.lastSyncAt);
   $("pending").textContent = String(s.pendingUploads);
