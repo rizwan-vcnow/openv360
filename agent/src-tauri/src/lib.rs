@@ -362,34 +362,7 @@ impl Agent {
             self.beat();
         }
 
-        // One bounded pass per sync. A screenshot whose file is temporarily
-        // unreadable (common on Windows: AV / Search indexer briefly locks the
-        // fresh .jpg) is left queued for the next sync instead of being dropped —
-        // only a genuinely-missing file is discarded.
-        let shots = self.store.lock().unwrap().pending_screenshots(50)?;
-        for shot in shots {
-            match std::fs::read(&shot.path) {
-                Ok(bytes) => match client.post_screenshot(&shot.id, shot.taken_at, bytes).await {
-                    Ok(()) => {}
-                    Err(api::ApiError::Rejected(m)) => log::warn!("server rejected screenshot {} (dropping): {m}", shot.id),
-                    Err(e) => return Err(e), // transient / unauthorized — retry later
-                },
-                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-                    log::warn!("screenshot file gone, dropping: {e}");
-                }
-                Err(e) => {
-                    log::warn!("screenshot read failed (will retry): {e}");
-                    continue; // keep uploaded=0, don't delete — retry next sync
-                }
-            }
-            let _ = std::fs::remove_file(&shot.path);
-            self.store
-                .lock()
-                .unwrap()
-                .mark_uploaded(Table::Screenshots, &[shot.id])?;
-            self.beat(); // each uploaded screenshot is progress
-        }
-
+        // Screenshot captures are uploaded immediately with their one-shot request ID.
         let week_ago = now_ms() - 7 * 24 * 3600 * 1000;
         let _ = self.store.lock().unwrap().prune(week_ago.min(local_midnight_ms()));
         self.status.lock().unwrap().last_sync_at = Some(now_ms());
