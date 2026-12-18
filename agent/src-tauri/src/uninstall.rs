@@ -118,7 +118,7 @@ fn schedule_self_delete_and_exit() {
                 "timeout /t 3 >nul & rmdir /s /q \"{}\"", 
                 dir.to_string_lossy()
             );
-            let _ = Command::new("cmd").args(["/C", &command]).spawn();       .spawn();
+            let _ = Command::new("cmd").args(["/C", &command]).spawn();
         }
     }
     log::info!("uninstall complete; exiting");
