@@ -76,9 +76,8 @@ fn macos() {
 
 #[cfg(windows)]
 fn windows_prepare_uninstall() {
-    let _ = Command::new("schtasks")
-        .args(["/End", "/TN", "openv360"])
-        .output();
+    // Do not use schtasks /End here: the agent may have been launched by
+    // this task, and ending the task could terminate the current uninstall.
     let _ = Command::new("schtasks")
         .args(["/Delete", "/TN", "openv360", "/F"])
         .output();
