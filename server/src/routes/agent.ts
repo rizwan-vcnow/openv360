@@ -109,6 +109,16 @@ export async function agentRoutes(app: FastifyInstance, { db, config }: { db: Db
 
     r.get("/api/agent/me", async (req) => {
       const d = req.device!;
+      // Expire stale screenshot requests, then expose the oldest live request.
+      const now = Date.now();
+      await db.query(
+        "UPDATE screenshot_requests SET status = 'expired' WHERE device_id = $1 AND status = 'pending' AND expires_at <= $2",
+        [d.deviceId, now],
+      );
+      const { rows: screenshotRequests } = await db.query<{ id: string; expires_at: number }>(
+        "SELECT id, expires_at FROM screenshot_requests WHERE device_id = $1 AND status = 'pending' AND expires_at > $2 ORDER BY created_at LIMIT 1",
+        [d.deviceId, now],
+      );
       // One-shot delivery: clear the flag so the agent updates once, not every poll.
       if (d.updateRequested) {
         await db.query("UPDATE devices SET update_requested = false WHERE id = $1", [d.deviceId]);
@@ -118,6 +128,7 @@ export async function agentRoutes(app: FastifyInstance, { db, config }: { db: Db
         settings: await getSettings(db),
         command: d.command,
         updateRequested: d.updateRequested,
+        screenshotRequest: screenshotRequests[0] ? { id: screenshotRequests[0].id, expiresAt: screenshotRequests[0].expires_at } : null,
       };
     });
 
@@ -246,6 +257,7 @@ export async function agentRoutes(app: FastifyInstance, { db, config }: { db: Db
     r.post("/api/agent/screenshots", async (req, reply) => {
       let id: string | undefined;
       let takenAt: number | undefined;
+      let requestId: string | undefined;
       let file: Buffer | undefined;
       try {
         for await (const part of req.parts({ limits: { fileSize: MAX_SCREENSHOT_BYTES, files: 1, fields: 10 } })) {
@@ -259,6 +271,8 @@ export async function agentRoutes(app: FastifyInstance, { db, config }: { db: Db
             id = String(part.value);
           } else if (part.fieldname === "takenAt") {
             takenAt = Number(part.value);
+          } else if (part.fieldname === "requestId") {
+            requestId = String(part.value);
           }
         }
       } catch (err) {
@@ -273,6 +287,17 @@ export async function agentRoutes(app: FastifyInstance, { db, config }: { db: Db
       if (!file || file.length === 0) return reply.code(400).send({ error: "missing file" });
       const kind = detectImage(file);
       if (!kind) return reply.code(415).send({ error: "file must be a JPEG or PNG image" });
+
+      if (requestId) {
+        if (!UUID_RE.test(requestId)) return reply.code(400).send({ error: "invalid requestId" });
+        const { rows: requests } = await db.query<{ id: string }>(
+          "SELECT id FROM screenshot_requests WHERE id = $1 AND device_id = $2 AND status = 'pending' AND expires_at > $3",
+          [requestId, req.device!.deviceId, now],
+        );
+        if (!requests[0]) return reply.code(409).send({ error: "screenshot request is no longer pending" });
+      } else {
+        return reply.code(400).send({ error: "requestId is required for administrator-requested screenshots" });
+      }
 
       const existing = await db.query("SELECT 1 FROM screenshots WHERE id = $1", [id]);
       if (existing.rowCount) return { accepted: 1 };
@@ -297,11 +322,35 @@ export async function agentRoutes(app: FastifyInstance, { db, config }: { db: Db
       const abs = path.join(config.dataDir, "screenshots", rel);
       await fs.mkdir(path.dirname(abs), { recursive: true });
       await fs.writeFile(abs, file);
-      await db.query(
-        `INSERT INTO screenshots (id, employee_id, device_id, taken_at, path, mime, size_bytes)
-         VALUES ($1,$2,$3,$4,$5,$6,$7) ON CONFLICT (id) DO NOTHING`,
-        [id, req.device!.employeeId, req.device!.deviceId, takenAt, rel, kind.mime, file.length],
-      );
+      const client = await db.connect();
+      try {
+        await client.query("BEGIN");
+        const { rows: locked } = await client.query<{ id: string }>(
+          "SELECT id FROM screenshot_requests WHERE id = $1 AND device_id = $2 AND status = 'pending' AND expires_at > $3 FOR UPDATE",
+          [requestId, req.device!.deviceId, now],
+        );
+        if (!locked[0]) {
+          await client.query("ROLLBACK");
+          await fs.rm(abs, { force: true });
+          return reply.code(409).send({ error: "screenshot request expired or already completed" });
+        }
+        await client.query(
+          `INSERT INTO screenshots (id, employee_id, device_id, taken_at, path, mime, size_bytes)
+           VALUES ($1,$2,$3,$4,$5,$6,$7) ON CONFLICT (id) DO NOTHING`,
+          [id, req.device!.employeeId, req.device!.deviceId, takenAt, rel, kind.mime, file.length],
+        );
+        await client.query(
+          "UPDATE screenshot_requests SET status = 'completed', completed_at = $2, screenshot_id = $3 WHERE id = $1",
+          [requestId, now, id],
+        );
+        await client.query("COMMIT");
+      } catch (err) {
+        await client.query("ROLLBACK").catch(() => {});
+        await fs.rm(abs, { force: true });
+        throw err;
+      } finally {
+        client.release();
+      }
       return { accepted: 1 };
     });
   });
