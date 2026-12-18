@@ -382,8 +382,8 @@ impl Agent {
                 self.save_config(&cfg);
             }
         }
-        if let Some(request) = me.screenshot_request {
-            if request.expires_at > now_ms() && self.tracking_active() {
+        if let Some(request) = me.screenshot_request
+            && request.expires_at > now_ms() && self.tracking_active() {
                 self.status.lock().unwrap().screenshot_notice =
                     Some("Your administrator has requested a one-time screenshot. It will be captured now.".into());
                 notify_ui(app);
@@ -392,7 +392,6 @@ impl Agent {
                     self.status.lock().unwrap().screenshot_notice =
                         Some("Your administrator requested a screenshot, but capture could not be completed. It will expire shortly.".into());
                 }
-            }
         }
         Ok(())
     }
