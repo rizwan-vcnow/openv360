@@ -245,7 +245,7 @@ Write-Host "PASS updater command contract (exact Rust command builder is covered
 # pilot because GitHub-hosted runners cannot reproduce a user's logon session.
 $uninstallScriptPath = Join-Path $repoRoot "installer/uninstall.ps1"
 $uninstallScript = Get-Content -LiteralPath $uninstallScriptPath -Raw
-foreach ($pattern in @('schtasks', '/Delete', 'openv360', 'Stop-Process', 'uninstall.exe')) {
+foreach ($pattern in @('Get-ScheduledTask', 'Stop-ScheduledTask', 'Unregister-ScheduledTask', 'TaskName "openv360"', 'Stop-Process', 'uninstall.exe')) {
   if ($uninstallScript -notmatch [regex]::Escape($pattern)) {
     throw "Windows uninstaller is missing required transparent cleanup operation: $pattern"
   }
