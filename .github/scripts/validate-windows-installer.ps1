@@ -203,8 +203,13 @@ if ($running.Count -eq 0) { throw "installed agent did not remain running after 
 $scenarioResults.Add([pscustomobject]@{ scenario = "installed-agent-startup"; installerAutoStarted = $autoStarted; runningProcessCount = $running.Count; result = "passed" })
 Write-Host "PASS installed agent process startup (automatic=$autoStarted)"
 
-# Run the updater's Windows cmd command shape synchronously with the actual built
-# installer. Capture shutdown wait, NSIS exit, cleanup, and launch separately.
+# Mirror the real updater lifecycle: mark the watchdog to stand down before
+# terminating the old agent, then run the install/restart command synchronously.
+# Without this marker the watchdog correctly interprets the forced stop as a crash.
+$agentDataDir = Join-Path $env:APPDATA "org.openv360.agent"
+New-Item -ItemType Directory -Force $agentDataDir | Out-Null
+$standdownMarker = Join-Path $agentDataDir "standdown"
+[IO.File]::WriteAllText($standdownMarker, "Openv360 update in progress")
 Get-Process -Name "openv360-agent" -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
 $updaterResult = [ordered]@{
   scenario = "updater-install-and-temp-cleanup"
