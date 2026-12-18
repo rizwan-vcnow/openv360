@@ -22,7 +22,7 @@ use config::{Config, Paths, PendingEnrollment, Settings};
 use serde::Serialize;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
-use store::{QueuedScreenshot, SessionEvent, Store, Table};
+use store::{SessionEvent, Store, Table};
 use tauri::menu::{Menu, MenuItem, PredefinedMenuItem};
 use tauri::tray::TrayIconBuilder;
 use tauri::{AppHandle, Emitter, Manager, Wry};
@@ -90,10 +90,6 @@ pub struct Agent {
     /// Set when the admin sends a one-shot "update now" from the dashboard; the
     /// sync loop runs an update check on its next tick.
     update_requested: std::sync::atomic::AtomicBool,
-    /// Most recent OS idle time (ms), written by the tracker loop. The screenshot
-    /// loop reads it so it doesn't capture (and waste the interval on) a
-    /// locked/idle screen while the user is away.
-    last_idle_ms: std::sync::atomic::AtomicI64,
 }
 
 struct TrayItems {
@@ -145,7 +141,6 @@ impl Agent {
             tray_items: Mutex::new(None),
             sync_beat_ms: std::sync::atomic::AtomicI64::new(now_ms()),
             update_requested: std::sync::atomic::AtomicBool::new(false),
-            last_idle_ms: std::sync::atomic::AtomicI64::new(0),
         })
     }
 
@@ -463,29 +458,6 @@ impl Agent {
         Ok(())
     }
 
-    async fn take_screenshot(&self) -> anyhow::Result<()> {
-        let blur = self.config.lock().unwrap().settings.screenshot_blur;
-        let taken_at = now_ms();
-        let images = platform::capture_screens().await?;
-        let jpeg = tauri::async_runtime::spawn_blocking(move || capture::process(&images, blur)).await??;
-        let id = uuid::Uuid::new_v4().to_string();
-        let path = self.paths.screens_dir.join(format!("{id}.jpg"));
-        std::fs::write(&path, jpeg)?;
-        self.store.lock().unwrap().insert_screenshot(&QueuedScreenshot {
-            id,
-            taken_at,
-            path: path.to_string_lossy().into_owned(),
-        })?;
-        self.status.lock().unwrap().last_screenshot_at = Some(taken_at);
-        Ok(())
-    }
-}
-
-/// Next screenshot time: the configured interval ±30 %, so captures aren't predictable.
-fn next_screenshot_delay_ms(interval_sec: u64) -> i64 {
-    let base = (interval_sec.max(30) * 1000) as i64;
-    let jitter = (uuid::Uuid::new_v4().as_u128() % 600) as i64 - 300; // -300..299 per mille
-    base + base * jitter / 1000
 }
 
 fn notify_ui(app: &AppHandle) {
@@ -967,13 +939,4 @@ pub fn run() {
 
 #[cfg(test)]
 mod tests {
-    #[test]
-    fn screenshot_jitter_stays_in_range() {
-        for _ in 0..1000 {
-            let d = super::next_screenshot_delay_ms(600);
-            assert!((420_000..780_000).contains(&d), "{d}");
-        }
-        // Very small intervals are clamped to 30 s.
-        assert!(super::next_screenshot_delay_ms(1) >= 21_000);
-    }
 }
