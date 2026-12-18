@@ -72,6 +72,7 @@ if ($Child) {
       [IO.File]::WriteAllText($app, "synthetic installed agent")
     } else {
       Add-ValidationEvent "agent-started"
+      Add-ValidationEvent ("agent-start-args:" + ($ArgumentList -join ","))
     }
     if ($PassThru) { return [pscustomobject]@{ ExitCode = 0; Id = 23456 } }
   }
@@ -94,10 +95,23 @@ if ($Child) {
     [pscustomobject]@{ StartWhenAvailable = $StartWhenAvailable }
   }
 
+  $script:ValidationTaskRegistered = $false
   function Register-ScheduledTask {
     [CmdletBinding()]
-    param([string]$TaskName, $Action, [object[]]$Trigger, $Settings, [switch]$Force)
+    param([string]$TaskName, [string]$Description, $Action, [object[]]$Trigger, $Settings, [switch]$Force)
+    if ($TaskName -ne "openv360" -or $Description -notmatch "visible employee activity agent") {
+      throw "startup task name or transparency description is incorrect"
+    }
+    $script:ValidationTaskRegistered = $true
     Add-ValidationEvent "scheduled-task-registered"
+  }
+  function Get-ScheduledTask {
+    [CmdletBinding()]
+    param([string]$TaskName)
+    if ($TaskName -eq "openv360" -and $script:ValidationTaskRegistered) {
+      return [pscustomobject]@{ TaskName = "openv360" }
+    }
+    return $null
   }
 
   $script:ValidationInstallerHash = $null
