@@ -537,10 +537,6 @@ fn spawn_loops(app: AppHandle) {
             // Publish the current idle for the screenshot loop. A live meeting
             // counts as active (idle 0) so we still capture while the user is on a
             // call and only listening.
-            agent.last_idle_ms.store(
-                if meeting { 0 } else { idle.unwrap_or(0) },
-                std::sync::atomic::Ordering::Relaxed,
-            );
             let done = agent.builder.lock().unwrap().push(&sample, idle_threshold_ms);
             for seg in done {
                 if let Err(e) = agent.store.lock().unwrap().insert_segment(&seg) {
@@ -937,6 +933,3 @@ pub fn run() {
         .expect("error while running openv360");
 }
 
-#[cfg(test)]
-mod tests {
-}
