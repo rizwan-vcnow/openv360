@@ -59,34 +59,34 @@ if ($Code) {
 $exe = Join-Path $env:LOCALAPPDATA "openv360\openv360-agent.exe"
 if (-not (Test-Path $exe)) { Die "installed app not found at $exe" }
 
-# Background service: a per-user scheduled task that launches openv360 at logon
-# and relaunches it every 2 minutes if it has been closed, so it keeps running.
-try {
-  $guard = Join-Path $env:LOCALAPPDATA "openv360\openv360-guard.ps1"
-  @"
-`$exe = '$exe'
+# Windows does not run this desktop agent as a privileged Windows service.
+# A visible, per-user Scheduled Task starts it at sign-in and checks every two
+# minutes for an unexpected exit. The agent's own watchdog handles fast recovery.
+# The task is deliberately named and documented so the employee/admin can inspect
+# or remove it; this is not a hidden persistence mechanism.
+$guard = Join-Path $env:LOCALAPPDATA "openv360\openv360-guard.ps1"
+$exeBase64 = [Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($exe))
+@"
+`$exe = [Text.Encoding]::Unicode.GetString([Convert]::FromBase64String('$exeBase64'))
 `$updateMarker = Join-Path `$env:APPDATA 'org.openv360.agent\update-in-progress'
-if (-not (Test-Path `$updateMarker) -and -not (Get-Process -Name 'openv360-agent' -ErrorAction SilentlyContinue)) {
+if ((Test-Path `$exe) -and -not (Test-Path `$updateMarker) -and -not (Get-Process -Name 'openv360-agent' -ErrorAction SilentlyContinue)) {
   Start-Process -FilePath `$exe -ArgumentList '--autostart','--service'
 }
 "@ | Set-Content -Path $guard -Encoding UTF8
 
-  $action    = New-ScheduledTaskAction -Execute "powershell.exe" -Argument "-NoProfile -WindowStyle Hidden -ExecutionPolicy Bypass -File `"$guard`""
-  $atLogon   = New-ScheduledTaskTrigger -AtLogOn
-  # NOTE: [TimeSpan]::MaxValue serialises to an out-of-range duration that
-  # PowerShell 7 / Task Scheduler reject ("value ... out of range"), which made
-  # the whole task fail to register — so the agent never restarted at logon after
-  # a reboot. Use a large but valid duration (~10 years) for effectively-indefinite
-  # repetition instead; the AtLogon trigger re-arms it each session anyway.
-  $repeat    = New-ScheduledTaskTrigger -Once -At (Get-Date) -RepetitionInterval (New-TimeSpan -Minutes 2) -RepetitionDuration (New-TimeSpan -Days 3650)
-  $settings  = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -StartWhenAvailable -MultipleInstances IgnoreNew
-  Register-ScheduledTask -TaskName "openv360" -Action $action -Trigger @($atLogon, $repeat) -Settings $settings -Force -ErrorAction Stop | Out-Null
-  Say "Installed background task (starts at logon, restarts if closed)"
-} catch {
-  Warn "could not register the background task ($($_.Exception.Message)); openv360 will still start now"
+$action    = New-ScheduledTaskAction -Execute "powershell.exe" -Argument "-NoProfile -WindowStyle Hidden -ExecutionPolicy Bypass -File `"$guard`""
+$atLogon   = New-ScheduledTaskTrigger -AtLogOn
+# A finite but long repetition duration is accepted by Task Scheduler and is
+# re-armed at every interactive sign-in.
+$repeat    = New-ScheduledTaskTrigger -Once -At (Get-Date) -RepetitionInterval (New-TimeSpan -Minutes 2) -RepetitionDuration (New-TimeSpan -Days 3650)
+$settings  = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -StartWhenAvailable -MultipleInstances IgnoreNew
+Register-ScheduledTask -TaskName "openv360" -Description "Openv360 visible employee activity agent startup and recovery. Remove with the Openv360 uninstaller." -Action $action -Trigger @($atLogon, $repeat) -Settings $settings -Force -ErrorAction Stop | Out-Null
+if (-not (Get-ScheduledTask -TaskName "openv360" -ErrorAction SilentlyContinue)) {
+  Die "startup task registration could not be verified; the agent is installed but automatic startup is not configured"
 }
+Say "Installed visible startup/recovery task (sign-in + 2-minute recovery check)"
 
-Say "Starting openv360"
-Start-Process -FilePath $exe
+Say "Starting openv360 in service mode"
+Start-Process -FilePath $exe -ArgumentList @('--autostart','--service')
 if ($Code) { Say "Done. openv360 is connecting to $Server - look for its icon in the system tray." }
 else { Say "Done. Open openv360 and enter your server address ($Server) and enrollment code." }
