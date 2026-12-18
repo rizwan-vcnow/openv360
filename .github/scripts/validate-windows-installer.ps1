@@ -129,6 +129,7 @@ if ($Child) {
 }
 
 New-Item -ItemType Directory -Force $ResultsDirectory | Out-Null
+$ResultsDirectory = (Resolve-Path -LiteralPath $ResultsDirectory).Path
 Start-Transcript -Path (Join-Path $ResultsDirectory "windows-validation.log") -Force | Out-Null
 $scenarioResults = [System.Collections.Generic.List[object]]::new()
 $validationFailures = [System.Collections.Generic.List[string]]::new()
