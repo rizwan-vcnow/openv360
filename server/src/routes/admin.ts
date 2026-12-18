@@ -628,6 +628,7 @@ export async function adminRoutes(app: FastifyInstance, { db, config }: { db: Db
 
     r.get("/api/screenshot-requests", async (req, reply) => {
       if (!ownerOnly(req, reply)) return;
+      await db.query("UPDATE screenshot_requests SET status = 'expired' WHERE status = 'pending' AND expires_at <= $1", [Date.now()]);
       const { rows } = await db.query<{
         id: string; employee_id: string; employee_name: string; device_id: string; hostname: string;
         admin_name: string; status: string; created_at: number; expires_at: number; completed_at: number | null;
