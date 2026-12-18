@@ -288,19 +288,16 @@ export async function agentRoutes(app: FastifyInstance, { db, config }: { db: Db
       const kind = detectImage(file);
       if (!kind) return reply.code(415).send({ error: "file must be a JPEG or PNG image" });
 
-      if (requestId) {
-        if (!UUID_RE.test(requestId)) return reply.code(400).send({ error: "invalid requestId" });
-        const { rows: requests } = await db.query<{ id: string }>(
-          "SELECT id FROM screenshot_requests WHERE id = $1 AND device_id = $2 AND status = 'pending' AND expires_at > $3",
-          [requestId, req.device!.deviceId, now],
-        );
-        if (!requests[0]) return reply.code(409).send({ error: "screenshot request is no longer pending" });
-      } else {
-        return reply.code(400).send({ error: "requestId is required for administrator-requested screenshots" });
-      }
-
-      const existing = await db.query("SELECT 1 FROM screenshots WHERE id = $1", [id]);
+      const existing = await db.query("SELECT 1 FROM screenshots WHERE id = $1 AND device_id = $2", [id, req.device!.deviceId]);
       if (existing.rowCount) return { accepted: 1 };
+
+      if (!requestId || !UUID_RE.test(requestId))
+        return reply.code(400).send({ error: "a valid requestId is required for administrator-requested screenshots" });
+      const { rows: requests } = await db.query<{ id: string }>(
+        "SELECT id FROM screenshot_requests WHERE id = $1 AND device_id = $2 AND status = 'pending' AND expires_at > $3",
+        [requestId, req.device!.deviceId, now],
+      );
+      if (!requests[0]) return reply.code(409).send({ error: "screenshot request is no longer pending" });
 
       // Rate cap: at most SCREENSHOTS_PER_HOUR per device within the clock hour of takenAt.
       const hourStart = Math.floor(takenAt / HOUR_MS) * HOUR_MS;
