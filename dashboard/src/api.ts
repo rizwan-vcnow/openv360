@@ -1,6 +1,6 @@
 export interface User { id: string; name: string; email: string }
 export type DeviceCommand = "none" | "stop" | "uninstall";
-export interface Device { id: string; hostname: string; os: "linux" | "windows" | "macos" | string; osVersion: string; agentVersion: string; lastSeenAt: number | null; command: DeviceCommand; suspicious: boolean }
+export interface Device { id: string; hostname: string; os: "linux" | "windows" | "macos" | string; osVersion: string; agentVersion: string; lastSeenAt: number | null; online: boolean; command: DeviceCommand; suspicious: boolean }
 export interface Employee { id: string; name: string; email: string | null; team: string | null; teamId: string | null; createdAt: number; lastSeenAt: number | null; devices: Device[]; todayActiveMs: number }
 export type Category = "productive" | "unproductive" | "neutral";
 export interface Segment { id: string; start: number; end: number; idle: boolean; app: string; title: string; category: Category | "idle" }
