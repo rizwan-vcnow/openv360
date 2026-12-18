@@ -49,17 +49,24 @@ if ($Child) {
     Microsoft.PowerShell.Utility\Get-FileHash -Algorithm $Algorithm -LiteralPath $Path
   }
 
+  $script:ValidationAgentRunning = $true
   function Get-Process {
     [CmdletBinding()]
     param([string]$Name)
     Add-ValidationEvent "existing-agent-checked"
-    [pscustomobject]@{ ProcessName = $Name; Id = 12345 }
+    if ($script:ValidationAgentRunning) {
+      return [pscustomobject]@{ ProcessName = $Name; Id = 12345 }
+    }
+    return $null
   }
 
   function Stop-Process {
     [CmdletBinding()]
     param([Parameter(ValueFromPipeline = $true)]$InputObject, [switch]$Force)
-    process { Add-ValidationEvent "existing-agent-stopped" }
+    process {
+      Add-ValidationEvent "existing-agent-stopped"
+      $script:ValidationAgentRunning = $false
+    }
   }
 
   function Start-Process {
